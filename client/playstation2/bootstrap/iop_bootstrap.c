@@ -685,15 +685,10 @@ int ps2_bootstrap_iop_smap_init(void) {
     /* The SMAP IRX is LMB-loaded inline by ps2_bootstrap_iop_dev9_init
      * (legacy ordering, pre-RPC migration).  After the IRX is resident,
      * we still need to bind the RPC client + fetch the shared-region
-     * layout via GET_LAYOUT.  Cache the result so subsequent calls are
-     * cheap. */
-    static int g_rpc_bound = 0;
-
+     * layout via GET_LAYOUT.  Always do it: the IOP was just reset, and a
+     * "done" flag in .data would survive a reboot of the loader. */
     if(g_smap_bootstrap_result < 0)
         return g_smap_bootstrap_result;
-
-    if(g_rpc_bound)
-        return 0;
 
     rpc_rc = ps2_smap_init();
     if(rpc_rc < 0) {
@@ -701,6 +696,5 @@ int ps2_bootstrap_iop_smap_init(void) {
         return rpc_rc;
     }
 
-    g_rpc_bound = 1;
     return 0;
 }

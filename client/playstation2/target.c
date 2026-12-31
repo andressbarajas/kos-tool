@@ -232,8 +232,9 @@ static void ps2_disable_cache(void) {
 }
 
 static void ps2_reboot(void) {
-    /* Jump back to kosload entry point */
-    cache_disable();
+    /* Jump back to kosload entry point.  Leave the D-cache on: turning it
+     * off without a writeback breaks the restarted loader ("DEV9 INIT
+     * FAILED", or it dies during the next upload). */
     void (*entry)(void) = (void (*)(void))PS2_LOADER_BASE;
     entry();
 }
