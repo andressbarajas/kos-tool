@@ -52,6 +52,7 @@
 #define MAX_CMD_RETRIES            20       /* max retries for command ack (LOADBIN, DONEBIN, etc.) */
 #define MAX_RECV_REREQUESTS        10       /* max full passes over recv bitmap */
 #define NET_HANDSHAKE_TIMEOUT_USEC 10000000 /* 10s to find loader at static IP */
+#define LOADER_RESTART_USEC        6000000  /* 6s for the loader to start after a reboot */
 
 /* Wii download (SENDBINQ) tuning.  IOS replies to memory-read requests in
  * single-digit milliseconds when the chunk lands; on a dropped chunk the
@@ -266,20 +267,22 @@ static int send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr, ui
 }
 
 /*
- * Read one packet.  The program's EXIT is kept for the console loop instead,
- * because nothing follows it.  Returns -1 without reading while one is kept.
+ * Read one packet.  A request that must not be lost is kept for the console
+ * loop instead: the program's EXIT, because nothing follows it, or with
+ * `starting` any request.  Returns -1 without reading while one is kept.
  *
  * KOS sends its syscalls from its own network stack after INIT_NET, without a
  * KSQ0 number.  If one is repeated just before the program exits, it is served
  * again, and the EXIT arrives in the middle of that transfer.
  */
-static int recv_packet(kostool_context_t *ctx, uint8_t *buffer, size_t buffer_size) {
+static int recv_packet(kostool_context_t *ctx, uint8_t *buffer, size_t buffer_size, int starting) {
     if(ctx->net_request_len)
         return -1;
 
     int rv = ctx->socket_ops->recv(ctx->global_socket, buffer, buffer_size);
     if(rv >= NET_COMMAND_LEN &&
-       (memcmp(buffer, NET_SYSCALL_EXIT, 4) == 0 || memcmp(buffer, NET_SYSCALL_PROGEXIT, 4) == 0)) {
+       (memcmp(buffer, NET_SYSCALL_EXIT, 4) == 0 || memcmp(buffer, NET_SYSCALL_PROGEXIT, 4) == 0 ||
+        (starting && memcmp(buffer, "DC", 2) == 0))) {
         memcpy(ctx->net_request, buffer, (size_t)rv);
         ctx->net_request_len = (size_t)rv;
         return -1;
@@ -333,13 +336,15 @@ static void drain_rx_buffer(kostool_context_t *ctx, uint32_t drain_usec) {
 static int send_and_wait(kostool_context_t *ctx, const char cmd[4], uint32_t addr, uint32_t size,
                          const uint8_t *data, uint32_t dsize, uint8_t *buffer, size_t buffer_size,
                          const char expected[4]) {
+    int starting = memcmp(cmd, NET_CMD_EXECUTE, 4) == 0;
+
     for(int attempt = 0; attempt < MAX_CMD_RETRIES; attempt++) {
         uint64_t start;
 
         send_cmd(ctx, cmd, addr, size, data, dsize);
         start = ctx->time_ops->time_usec();
         while((ctx->time_ops->time_usec() - start) < NET_PACKET_TIMEOUT_USEC) {
-            int rv = recv_packet(ctx, buffer, buffer_size);
+            int rv = recv_packet(ctx, buffer, buffer_size, starting);
             if(rv <= 0)
                 continue;
             if(command_ack_matches(buffer, rv, expected, addr, size))
@@ -347,8 +352,10 @@ static int send_and_wait(kostool_context_t *ctx, const char cmd[4], uint32_t add
             /* Wrong-id or wrong-addr/size packet: drop it and keep
              * looking within this attempt's window. */
         }
+        /* A program that asks for something did start: only the answer to EXEC
+         * was lost.  In a transfer, the program has exited. */
         if(ctx->net_request_len)
-            return -1; /* the program has exited */
+            return starting ? 0 : -1;
         if(!ctx->fast_mode && attempt > 0 && (attempt % 5) == 0)
             fprintf(stderr, "send_and_wait: retrying %s (attempt %d/%d)...\n", cmd, attempt + 1,
                     MAX_CMD_RETRIES);
@@ -832,10 +839,10 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
         uint32_t miss_off = miss_addr - dest_addr;
 
         /* Validate the miss range */
-        if(miss_off + miss_size > size) {
+        if((uint64_t)miss_off + miss_size > size) {
             fprintf(stderr, "send_data: invalid miss range 0x%x+%u, aborting recovery\n", miss_addr,
                     miss_size);
-            break;
+            return -1;
         }
 
         /* Adapt pacing: packet loss means we're sending too fast.
@@ -877,8 +884,7 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
                 fprintf(stderr, "send_data: LOADBIN retry failed during recovery\n");
                 return -1;
             }
-            break; /* Restart from scratch would need full resend — let caller
-                      retry */
+            return -1; /* the new LOADBIN emptied the console's map */
         }
     }
 
@@ -1026,7 +1032,7 @@ static int network_recv_data(kostool_context_t *ctx, uint8_t *data, uint32_t src
     while((ctx->time_ops->time_usec() - start) < recv_timeout && packets < (int)(num_chunks + 1)) {
         memset(buffer, 0, 2048);
 
-        while((retval = recv_packet(ctx, buffer, 2048)) < 0 &&
+        while((retval = recv_packet(ctx, buffer, 2048, 0)) < 0 &&
               (ctx->time_ops->time_usec() - start) < recv_timeout)
             ;
 
@@ -1081,7 +1087,7 @@ static int network_recv_data(kostool_context_t *ctx, uint8_t *data, uint32_t src
 
         start = ctx->time_ops->time_usec();
         while((ctx->time_ops->time_usec() - start) < pass_timeout) {
-            while((retval = recv_packet(ctx, buffer, 2048)) < 0 &&
+            while((retval = recv_packet(ctx, buffer, 2048, 0)) < 0 &&
                   (ctx->time_ops->time_usec() - start) < pass_timeout)
                 ;
 
@@ -1223,6 +1229,30 @@ static int network_reset(kostool_context_t *ctx) {
     return send_cmd(ctx, NET_CMD_REBOOT, 0, 0, NULL, 0);
 }
 
+/*
+ * A loader that waits for the answer to an old program's syscall still answers
+ * VERS and takes uploads, but it ignores EXEC.  That happens when a kos-tool
+ * was killed in the middle of a run, or a request was lost.
+ */
+static int network_free_stuck_loader(kostool_context_t *ctx) {
+    uint8_t buffer[2048];
+
+    /* The Xbox reboots into its dashboard, not into the loader. */
+    if(is_xbox_loader(ctx) ||
+       send_and_wait(ctx, NET_CMD_VERSION, make_encoded_version(ctx->force_legacy), 0, NULL, 0, buffer,
+                     sizeof(buffer), NET_CMD_VERSION) != 0)
+        return -1;
+
+    printf("The console still waits inside an older program. Rebooting it into the loader...\n");
+    network_reset(ctx);
+
+    /* The loader may answer once, then hear nothing while the link comes up. */
+    drain_rx_buffer(ctx, LOADER_RESTART_USEC);
+
+    ctx->installed_adapter = 0; /* prepare_comms() must introduce us again */
+    return 0;
+}
+
 static int network_maple(kostool_context_t *ctx, const uint8_t *cmd, size_t cmd_size, uint8_t *resp,
                          size_t *resp_size) {
     uint8_t buffer[2048];
@@ -1301,4 +1331,5 @@ const transport_ops_t network_transport_ops = {
     .maple_command = network_maple,
     .pmcr_command = network_pmcr,
     .set_rtc = network_set_rtc,
+    .free_stuck_loader = network_free_stuck_loader,
 };

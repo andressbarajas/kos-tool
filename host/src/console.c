@@ -1381,6 +1381,15 @@ static void ser_recv_data(kostool_context_t *ctx, void *data, uint32_t total) {
 #define GC_ENC_RETVAL_DELAY_USEC 5000
 #define XBOX_NVNET_RETVAL_DELAY_USEC 5000
 
+/* The last numbered RETVAL.  The console loop repeats it every
+ * NET_PACKET_TIMEOUT_USEC until the console confirms it, because most consoles
+ * wait forever for a lost one.  The repeats are limited: a console that lost
+ * only the confirmation does not listen until its next request. */
+#define RETVAL_REPEATS 12
+static uint8_t retval_packet[2048];
+static size_t retval_len;
+static int retval_repeats;
+
 static int net_send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr, uint32_t size,
                         const uint8_t *data, uint32_t dsize) {
     uint8_t buf[2048];
@@ -1415,6 +1424,9 @@ static int net_send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr
         buf[wire_len + NET_SEQ_MAGIC_LEN + 2] = (uint8_t)(seq >> 8);
         buf[wire_len + NET_SEQ_MAGIC_LEN + 3] = (uint8_t)seq;
         wire_len += NET_SEQ_TRAILER_LEN;
+        memcpy(retval_packet, buf, wire_len);
+        retval_len = wire_len;
+        retval_repeats = RETVAL_REPEATS;
     }
 
     if(ctx->installed_adapter == ADAPTER_GC_ENC && memcmp(cmd, NET_CMD_RETVAL, 4) == 0 && ctx->time_ops &&
@@ -2224,7 +2236,11 @@ static void net_syscall_read(kostool_context_t *ctx, uint8_t *pkt) {
         return;
     }
     int ret = read(fd, data, count);
-    ctx->transport->send_data(ctx, data, addr, count);
+    /* Send only what the file had: the guest's buffer may be no larger. */
+    if(ret > 0 && ctx->transport->send_data(ctx, data, addr, ret) != 0) {
+        lseek(fd, -(off_t)ret, SEEK_CUR); /* the guest did not get it */
+        ret = -1;
+    }
     net_send_cmd(ctx, NET_CMD_RETVAL, ret, ret, NULL, 0);
     free(data);
 }
@@ -2679,8 +2695,12 @@ static int do_network_console(kostool_context_t *ctx) {
     while(1) {
         fflush(stdout);
 
-        while((pkt_len = net_recv_resp(ctx, buffer, sizeof(buffer), NET_PACKET_TIMEOUT_USEC)) == -1)
-            ;
+        while((pkt_len = net_recv_resp(ctx, buffer, sizeof(buffer), NET_PACKET_TIMEOUT_USEC)) == -1) {
+            if(retval_repeats > 0) {
+                retval_repeats--;
+                ctx->socket_ops->send(ctx->global_socket, retval_packet, retval_len);
+            }
+        }
         if(pkt_len < 4)
             continue;
 
@@ -2710,6 +2730,12 @@ static int do_network_console(kostool_context_t *ctx) {
                 continue;
             dedup_begin_capture(seq, now);
             dedup_active = 1;
+        } else if(!memcmp(buffer, NET_CMD_RETVAL, 4) || !memcmp(buffer, "DC", 2) ||
+                  !memcmp(buffer, NET_SYSCALL_WRITE_OLD, 4)) {
+            /* The console confirmed the RETVAL.  Or KOS sent its own request,
+             * without a number (INIT_NET), and could take a repeat for the
+             * answer to it. */
+            retval_repeats = 0;
         }
 
         /* Guarantee null termination so strlen() on string commands

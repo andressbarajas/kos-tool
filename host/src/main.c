@@ -618,6 +618,10 @@ int main(int argc, char *argv[]) {
         }
         phase_start = ctx.time_ops->time_usec();
         ret = execute_command(&ctx, ctx.load_address);
+        if(ret != 0 && ctx.transport->free_stuck_loader && ctx.transport->free_stuck_loader(&ctx) == 0) {
+            ctx.load_address = upload(&ctx, filename, ctx.load_address);
+            ret = ctx.load_address ? execute_command(&ctx, ctx.load_address) : 1;
+        }
         diag_phase(&ctx, "execute command", ctx.time_ops->time_usec() - phase_start);
         if(ret == 0)
             ctx.program_executed = 1;

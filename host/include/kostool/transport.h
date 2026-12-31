@@ -56,6 +56,11 @@ typedef struct transport_ops {
     int (*pmcr_command)(kostool_context_t *ctx, const uint8_t *cmd, size_t cmd_size, uint8_t *resp,
                         size_t *resp_size);
     int (*set_rtc)(kostool_context_t *ctx, uint32_t timestamp);
+
+    /* Optional.  After a failed execute(): if the loader still waits inside an
+     * older program, reboot it.  Returns 0 when the caller should upload and
+     * execute again. */
+    int (*free_stuck_loader)(kostool_context_t *ctx);
 } transport_ops_t;
 
 static inline int transport_has_capability(const transport_ops_t *ops, uint32_t capability) {
