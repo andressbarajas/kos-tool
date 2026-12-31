@@ -65,6 +65,7 @@ static void net_strobe_eeprom(void);
 static void net_read_eeprom(uint8 *data);
 static void net_sleep_ms(int ms);
 static int la_bb_rx(void);
+static int la_wait_tx_done(void);
 
 // This is in dhcp.h now
 // typedef unsigned char uint8;
@@ -296,7 +297,8 @@ int la_bb_init(void) {
     REGW(5) = 0;
 
     REGW(10) = 0;     // Clear number of packets in transmit queue
-    REGW(11) = 0x01;  // Skip packet causing 16 COLs, don't do anything if one happens
+    REGW(11) = 0x06;  // After 16 COLs keep trying to send the same packet. (Without
+                      // bit 2 the transmitter halts and TMT OK never comes.)
     REGW(12) = 0;
     REGW(13) = 0;     // Don't change base address, all other params should be 0
                       // (DMA burst is single)
@@ -337,6 +339,24 @@ void la_bb_start(void) {
     DEBUG("bb_start exited\r\n");
 }
 
+/* Wait for the previous transmit to finish. Returns 0 when it is done, or -1
+   after about a second. That is more than twice the longest backoff of 16
+   collisions (418 ms), so by then the chip is stuck or the cable is out. */
+static int la_wait_tx_done(void) {
+    // Setting ENA DLC clears TMT OK, so there is nothing to wait for before the
+    // first transmit
+    if(first_transmit)
+        return 0;
+
+    for(int i = 0; i < 500; i++) {
+        if(REG(0) & 0x80)
+            return 0;
+        net_sleep_ms(2);
+    }
+
+    return -1;
+}
+
 /* Stop lan adapter */
 void la_bb_stop(void) {
     DEBUG("bb_stop entered\r\n");
@@ -351,11 +371,9 @@ void la_bb_stop(void) {
         while (REG(10) & 0x7f)
             net_sleep_ms(2);
     */
-    while(!(REG(0) & 0x80))  // wait for any prior transmit of all packets in
-                             // transmit buffer to finish
-    {
-        net_sleep_ms(2);
-    }
+    // Wait for any prior transmit of all packets in transmit buffer to finish.
+    // If it doesn't, go on: the next la_bb_tx() deals with it.
+    (void)la_wait_tx_done();
     // We could reset first_transmit, or we could leave the TMT OK bit high for
     // the next time (better)
 
@@ -384,11 +402,44 @@ void la_bb_stop(void) {
     draw_string(4*12, 144, buffer, 0xffff);
 } */
 
+/* Write a packet into the transmit buffer */
+static void la_write_pkt(const unsigned char *pkt, int len) {
+    int i;
+
+    /* Is the length less than the minimum? */
+    if(len < 60) {
+        /* Poke the length */
+        REGW(8) = 60;  // Low byte (LE)
+        REGW(8) = 00;  // High byte (LE)
+
+        /* Write the packet */
+        for(i = 0; i < len; i++) {
+            REGW(8) = pkt[i];
+        }
+
+        // Pad with zeroes to 60 bytes
+        for(i = len; i < 60; i++) {
+            REGW(8) = 0x00;
+        }
+        // NOTE: The reason this is hardcoded to 60 is because the minimum frame
+        // size allowed is 46 bytes + 14 byte ethernet header. Well, it's
+        // actually 64, but the NIC is configured to auto-append a 4-byte CRC.
+    } else {
+        /* Poke the length */
+        REGW(8) = (len & 0x00ff);
+        REGW(8) = (len & 0x0700) >> 8;
+
+        /* Write the packet */
+        for(i = 0; i < len; i++) {
+            REGW(8) = pkt[i];
+        }
+    }
+}
+
 /* Transmit a packet */
 /* Note that it's technically possible to queue up more than one packet
    at a time for transmission, but this is the simple way. */
 int la_bb_tx(unsigned char *pkt, int len) {
-    int i;
     /*  char buffer[16]; */
 
     DEBUG("bb_tx entered\r\n");
@@ -423,36 +474,7 @@ int la_bb_tx(unsigned char *pkt, int len) {
     unsigned long long int first_array = PMCR_RegRead(KOSLOAD_PMCR);
 #endif
 
-    /* Is the length less than the minimum? */
-    if(len < 60) {
-        /* Poke the length */
-        REGW(8) = 60;  // Low byte (LE)
-        REGW(8) = 00;  // High byte (LE)
-
-        /* Write the packet */
-        for(i = 0; i < len; i++) {
-            // REGW(8) = pkt[i];
-            REGW(8) = copyback_pkt[i];
-        }
-
-        // Pad with zeroes to 60 bytes
-        for(i = len; i < 60; i++) {
-            REGW(8) = 0x00;
-        }
-        // NOTE: The reason this is hardcoded to 60 is because the minimum frame
-        // size allowed is 46 bytes + 14 byte ethernet header. Well, it's
-        // actually 64, but the NIC is configured to auto-append a 4-byte CRC.
-    } else {
-        /* Poke the length */
-        REGW(8) = (len & 0x00ff);
-        REGW(8) = (len & 0x0700) >> 8;
-
-        /* Write the packet */
-        for(i = 0; i < len; i++) {
-            // REGW(8) = pkt[i];
-            REGW(8) = copyback_pkt[i];
-        }
-    }
+    la_write_pkt(copyback_pkt, len);
 
 // Tx time end
 #ifdef LAN_TX_LOOP_TIMING
@@ -464,22 +486,21 @@ int la_bb_tx(unsigned char *pkt, int len) {
     draw_string(30, 222, uint_string_array, STR_COLOR);
 #endif
 
-    // This will be blocked on the first transmit because setting ENA DLC
-    // (REG(6) bit 0x80) clears TMT OK... So keep track of whether this is the
-    // first transmit or not
-    if(__builtin_expect(first_transmit,
-                        0))  // if(first_transmit), but telling GCC we usually
-                             // expect first_transmit to be 0
-    {
-        first_transmit = 0;
-    } else {
-        while(!(REG(0) & 0x80))  // wait for prior transmit (in the other bank,
-                                 // since dcload uses dual-bank mode) to finish
-        {
-            net_sleep_ms(2);
-        }
-        REGW(0) = 0x80;  // clear transmit in progress
+    // Wait for prior transmit (in the other bank, since dcload uses dual-bank
+    // mode) to finish
+    if(__builtin_expect(la_wait_tx_done() < 0, 0)) {
+        // Stuck. ENA DLC stops the transmitter and empties all buffers, so our
+        // packet has to be written again. Packets waiting in the receive buffer
+        // are lost, too. The host repeats most of them, but not every version
+        // repeats its reply to a syscall.
+        REGW(6) = 0x80 | DLCR6_FLAGS;
+        net_sleep_ms(2);
+        REGW(6) = DLCR6_FLAGS;
+        net_sleep_ms(2);
+        la_write_pkt(copyback_pkt, len);
     }
+    first_transmit = 0;
+    REGW(0) = 0x80;  // clear transmit in progress
 
     /* Start the transmitter */
     REGW(10) = 0x80 | 1; /* 1 packet, 0x80 = start */
@@ -529,7 +550,10 @@ static int la_bb_rx(void) {
         len |= REG(8) << 8;
 
         /* Check for errors */
-        if(__builtin_expect((status & 0x3e) != 0x20, 0)) {
+        // GOOD PKT (0x20) alone decides. The chip can leave an error bit set in
+        // the header of a good packet, e.g. SHORT PKT after a collision, and
+        // dropping such a packet can lose the host's only reply to a syscall.
+        if(__builtin_expect(!(status & 0x20), 0)) {
             /* Drain remaining packet data from FIFO to prevent misalignment.
              * Cap at max Ethernet frame in case len is corrupted. */
             int drain = (len <= MAX_ETHERNET_FRAME_SIZE) ? len : MAX_ETHERNET_FRAME_SIZE;
@@ -635,16 +659,17 @@ void la_bb_loop(bool is_main_loop) {
 
     while(!escape_loop) {
         /* Check for received packets */
-        if(REG(1) & 0x80)  // Do we have a packet in the receive buffer?
-        {
+        // Look at the buffer itself (BUF EMP), not at PKT RDY. The chip only sets
+        // PKT RDY when a packet arrives in an empty buffer. So if one arrived
+        // after la_bb_rx() had emptied the buffer but before PKT RDY was
+        // cleared, the flag stayed off, the buffer filled up, and the loader
+        // never received anything again.
+        if(!(REG(5) & 0x40)) {
             result = la_bb_rx();
             if(__builtin_expect((result < 0) && booted && (!running), 0)) {
                 clear_lines(320, 24, LAN_BG_COLOR);
                 draw_string(30, 320, "receive error!", 0xffff);
             }
-            REGW(1) = 0x80;  // clear packet ready
-            // Hardware will re-set this bit if there's another packet in the
-            // receive buffer
         }
 
         // Check for ethernet cable
