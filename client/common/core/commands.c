@@ -50,6 +50,9 @@ extern unsigned int kos_syscall_seq;
  * progress (defined in network_syscalls.c).  No-op outside a wait. */
 extern void net_bump_syscall_deadline(void);
 
+/* Move a RETVAL payload out of the RX buffer (network_syscalls.c). */
+extern unsigned char *net_hold_retval_data(unsigned char *data, unsigned int len);
+
 /* Forward declarations for syscalls used in error paths */
 extern int write(int fd, const void *buf, unsigned int count);
 extern void progexit(int ret_code);
@@ -599,18 +602,16 @@ void cmd_retval(ip_header_t *ip, udp_header_t *udp, command_t *command) {
         bb->tx(pkt_buf, ETHER_H_LEN + IP_H_LEN + UDP_H_LEN + COMMAND_LEN);
 
         syscall_retval = ntohl(command->address);
-        /* Points into the RX buffer — safe because bb->stop() above
-         * disables hardware RX, and gdbpacket() copies immediately
-         * after the loop exits (single-threaded, no DMA/interrupts).
-         *
-         * syscall_data_len bounds the inline payload that follows the
+        /* syscall_data_len bounds the inline payload that follows the
          * 12-byte command header: total UDP payload minus the command
          * header minus the seq trailer (if present).  KIR0 inline
          * returns and gdbpacket replies read from this region. */
-        syscall_data = command->data;
         data_len = (udp_payload_len > COMMAND_LEN) ? udp_payload_len - COMMAND_LEN : 0;
         if(trailer_ok && data_len >= NET_SEQ_TRAILER_LEN)
             data_len -= NET_SEQ_TRAILER_LEN;
+        /* bb->stop() above only stops new frames: any already queued still
+         * land in the RX buffer before the adapter loop ends. */
+        syscall_data = net_hold_retval_data(command->data, data_len);
         syscall_data_len = data_len;
         escape_loop = 1;
     }

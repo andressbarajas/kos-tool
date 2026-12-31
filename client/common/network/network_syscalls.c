@@ -175,6 +175,26 @@ void build_send_packet(int command_len) {
     }
 }
 
+/* Move a RETVAL payload out of the RX buffer, and return where it now is.
+ *
+ * Most adapters empty their whole RX ring into the one shared RX buffer
+ * before they look at escape_loop, so a frame queued right behind the RETVAL
+ * (a ping, an ARP request) would overwrite the payload before the syscall
+ * reads it: gdbpacket() returned garbage, and stat() reported success with
+ * the caller's buffer never filled.
+ *
+ * The request saved for a retransmit is only ever read back on a lossy
+ * adapter, so on the others its buffer is free by now and costs no extra RAM.
+ * A lossy adapter keeps its saved request, and takes one packet per poll, so
+ * nothing can overwrite its reply. */
+unsigned char *net_hold_retval_data(unsigned char *data, unsigned int len) {
+    if(bb->lossy || len > KOS_SYSCALL_SAVE_MAX)
+        return data;
+
+    memcpy(kos_syscall_save_pkt, data, len);
+    return kos_syscall_save_pkt;
+}
+
 /* Push the bounded-wait deadline forward by one interval.  Called from the
  * bulk-data command handlers (cmd_loadbin/partbin/donebin/sendbin) each
  * time a chunk arrives during a syscall wait, so a long multi-packet

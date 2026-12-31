@@ -266,6 +266,28 @@ static int send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr, ui
 }
 
 /*
+ * Read one packet.  The program's EXIT is kept for the console loop instead,
+ * because nothing follows it.  Returns -1 without reading while one is kept.
+ *
+ * KOS sends its syscalls from its own network stack after INIT_NET, without a
+ * KSQ0 number.  If one is repeated just before the program exits, it is served
+ * again, and the EXIT arrives in the middle of that transfer.
+ */
+static int recv_packet(kostool_context_t *ctx, uint8_t *buffer, size_t buffer_size) {
+    if(ctx->net_request_len)
+        return -1;
+
+    int rv = ctx->socket_ops->recv(ctx->global_socket, buffer, buffer_size);
+    if(rv >= NET_COMMAND_LEN &&
+       (memcmp(buffer, NET_SYSCALL_EXIT, 4) == 0 || memcmp(buffer, NET_SYSCALL_PROGEXIT, 4) == 0)) {
+        memcpy(ctx->net_request, buffer, (size_t)rv);
+        ctx->net_request_len = (size_t)rv;
+        return -1;
+    }
+    return rv;
+}
+
+/*
  * Receive a response packet with timeout.
  * Returns bytes received, or -1 on timeout.
  */
@@ -317,7 +339,7 @@ static int send_and_wait(kostool_context_t *ctx, const char cmd[4], uint32_t add
         send_cmd(ctx, cmd, addr, size, data, dsize);
         start = ctx->time_ops->time_usec();
         while((ctx->time_ops->time_usec() - start) < NET_PACKET_TIMEOUT_USEC) {
-            int rv = ctx->socket_ops->recv(ctx->global_socket, buffer, buffer_size);
+            int rv = recv_packet(ctx, buffer, buffer_size);
             if(rv <= 0)
                 continue;
             if(command_ack_matches(buffer, rv, expected, addr, size))
@@ -325,6 +347,8 @@ static int send_and_wait(kostool_context_t *ctx, const char cmd[4], uint32_t add
             /* Wrong-id or wrong-addr/size packet: drop it and keep
              * looking within this attempt's window. */
         }
+        if(ctx->net_request_len)
+            return -1; /* the program has exited */
         if(!ctx->fast_mode && attempt > 0 && (attempt % 5) == 0)
             fprintf(stderr, "send_and_wait: retrying %s (attempt %d/%d)...\n", cmd, attempt + 1,
                     MAX_CMD_RETRIES);
@@ -1002,7 +1026,7 @@ static int network_recv_data(kostool_context_t *ctx, uint8_t *data, uint32_t src
     while((ctx->time_ops->time_usec() - start) < recv_timeout && packets < (int)(num_chunks + 1)) {
         memset(buffer, 0, 2048);
 
-        while((retval = ctx->socket_ops->recv(ctx->global_socket, buffer, 2048)) < 0 &&
+        while((retval = recv_packet(ctx, buffer, 2048)) < 0 &&
               (ctx->time_ops->time_usec() - start) < recv_timeout)
             ;
 
@@ -1057,7 +1081,7 @@ static int network_recv_data(kostool_context_t *ctx, uint8_t *data, uint32_t src
 
         start = ctx->time_ops->time_usec();
         while((ctx->time_ops->time_usec() - start) < pass_timeout) {
-            while((retval = ctx->socket_ops->recv(ctx->global_socket, buffer, 2048)) < 0 &&
+            while((retval = recv_packet(ctx, buffer, 2048)) < 0 &&
                   (ctx->time_ops->time_usec() - start) < pass_timeout)
                 ;
 
@@ -1096,7 +1120,7 @@ static int network_recv_data(kostool_context_t *ctx, uint8_t *data, uint32_t src
         else
             stalled++;
 
-        if(stalled >= max_rerequests || passes >= max_passes) {
+        if(ctx->net_request_len || stalled >= max_rerequests || passes >= max_passes) {
             fprintf(stderr,
                     "recv_data: gave up after %d re-request passes (%d "
                     "consecutive with no reply), transfer is incomplete\n",

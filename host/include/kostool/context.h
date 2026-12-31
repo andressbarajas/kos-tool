@@ -58,6 +58,11 @@ typedef struct kostool_context {
     uint32_t rx_fifo_delay;
     uint32_t rx_fifo_delay_count;
 
+    /* A request that came while the host waited for something else.  The console
+     * loop serves it next.  net_request_len is 0 when there is none. */
+    uint8_t net_request[2048];
+    size_t net_request_len;
+
     /* GDB state */
     int gdb_enabled;
     int64_t gdb_server_socket;

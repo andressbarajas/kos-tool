@@ -1462,6 +1462,12 @@ static int net_send_ret_inline(kostool_context_t *ctx, int ret, const uint8_t *d
 
 static int net_recv_resp(kostool_context_t *ctx, uint8_t *buffer, size_t buffer_size, int timeout) {
     uint64_t start = ctx->time_ops->time_usec();
+    if(ctx->net_request_len) {
+        int len = (int)ctx->net_request_len;
+        memcpy(buffer, ctx->net_request, ctx->net_request_len);
+        ctx->net_request_len = 0;
+        return len;
+    }
     while((ctx->time_ops->time_usec() - start) < (uint64_t)timeout) {
         int rv = ctx->socket_ops->recv(ctx->global_socket, buffer, buffer_size);
         if(rv > 0)
@@ -1843,7 +1849,7 @@ static void ser_syscall_opendir(kostool_context_t *ctx) {
 static void ser_syscall_closedir(kostool_context_t *ctx) {
     uint32_t i = ser_recv_uint(ctx);
     int ret;
-    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET) {
+    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET && opendirs[i - DIRENT_OFFSET]) {
         ret = closedir(opendirs[i - DIRENT_OFFSET]);
         opendirs[i - DIRENT_OFFSET] = NULL;
     } else {
@@ -1855,7 +1861,7 @@ static void ser_syscall_closedir(kostool_context_t *ctx) {
 static void ser_syscall_readdir(kostool_context_t *ctx) {
     uint32_t i = ser_recv_uint(ctx);
     struct dirent *de = NULL;
-    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET)
+    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET && opendirs[i - DIRENT_OFFSET])
         de = readdir(opendirs[i - DIRENT_OFFSET]);
 
     if(!de) {
@@ -1887,7 +1893,7 @@ static void ser_syscall_readdir(kostool_context_t *ctx) {
 
 static void ser_syscall_rewinddir(kostool_context_t *ctx) {
     uint32_t i = ser_recv_uint(ctx);
-    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET) {
+    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET && opendirs[i - DIRENT_OFFSET]) {
         rewinddir(opendirs[i - DIRENT_OFFSET]);
     }
     ser_send_uint(ctx, 0);
@@ -2375,7 +2381,7 @@ static void net_syscall_closedir(kostool_context_t *ctx, uint8_t *pkt) {
     net_command_int_t *cmd = (net_command_int_t *)pkt;
     uint32_t i = ntohl(cmd->value0);
     int ret;
-    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET) {
+    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET && opendirs[i - DIRENT_OFFSET]) {
         ret = closedir(opendirs[i - DIRENT_OFFSET]);
         opendirs[i - DIRENT_OFFSET] = NULL;
     } else {
@@ -2391,7 +2397,7 @@ static void net_syscall_readdir(kostool_context_t *ctx, uint8_t *pkt, int pkt_le
     uint32_t sz = ntohl(cmd->value2);
     int inline_ret = net_has_inline_ret_request(pkt, pkt_len, sizeof(net_command_3int_t));
     struct dirent*de = NULL;
-    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET)
+    if(i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET && opendirs[i - DIRENT_OFFSET])
         de = readdir(opendirs[i - DIRENT_OFFSET]);
     if(de) {
         kosload_dirent_t dd = {0};
@@ -2423,7 +2429,7 @@ static void net_syscall_rewinddir(kostool_context_t *ctx, uint8_t *pkt) {
     net_command_int_t *cmd = (net_command_int_t *)pkt;
     uint32_t i = ntohl(cmd->value0);
     int ret;
-    if (i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET) {
+    if (i >= DIRENT_OFFSET && i < MAX_OPEN_DIRS + DIRENT_OFFSET && opendirs[i - DIRENT_OFFSET]) {
         rewinddir(opendirs[i - DIRENT_OFFSET]);
         ret = 0;
     } else {
