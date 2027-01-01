@@ -100,6 +100,23 @@
 #define NET_SYSCALL_CLOSEDIR  "DC17"
 #define NET_SYSCALL_READDIR   "DC18"
 #define NET_SYSCALL_CDFSREAD  "DC19"
+
+/*
+ * Disc reads in one round trip.  A loader that can take them adds a fourth
+ * number to its CDFSREAD request: NET_CDFS_AHEAD_BYTES.  The host may then
+ * answer a small read with the data at once, followed by the RETVAL:
+ *
+ *   CDDT: address = number of the request (KSQ0), size = chunk << 16 | length
+ *
+ * Chunk n starts at n * 1440 in the caller's buffer.  Chunks from
+ * NET_CDFS_AHEAD_CHUNK on hold the sector after the read, for the next one.
+ * The RETVAL is NET_CDFS_DIRECT then; a loader that misses a chunk asks again.
+ */
+#define NET_CMD_CDFSDATA      "CDDT"
+#define NET_CDFS_AHEAD_BYTES  2048
+#define NET_CDFS_AHEAD_CHUNK  16
+#define NET_CDFS_CHUNK_BYTES  1440
+#define NET_CDFS_DIRECT       1
 #define NET_SYSCALL_GDBPACKET "DC20"
 #define NET_SYSCALL_REWINDDIR "DC21"
 #define NET_SYSCALL_PROGEXIT  "DC22"

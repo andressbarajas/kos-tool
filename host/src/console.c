@@ -2451,7 +2451,21 @@ static void net_syscall_rewinddir(kostool_context_t *ctx, uint8_t *pkt) {
     net_send_cmd(ctx, NET_CMD_RETVAL, ret, ret, NULL, 0);
 }
 
-static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt) {
+/* Largest disc read answered in one go.  With the sector that follows, it has
+ * to fit the 16 KB receive ring of the DC BBA. */
+#define CDFS_DIRECT_MAX_BYTES (8 * 1024)
+
+static void net_send_cdfs_data(kostool_context_t *ctx, uint32_t chunk, const uint8_t *data, uint32_t bytes) {
+    for(uint32_t offset = 0; offset < bytes; offset += NET_CDFS_CHUNK_BYTES, chunk++) {
+        uint32_t length = bytes - offset;
+
+        if(length > NET_CDFS_CHUNK_BYTES)
+            length = NET_CDFS_CHUNK_BYTES;
+        net_send_cmd(ctx, NET_CMD_CDFSDATA, dedup_current_seq(), chunk << 16 | length, data + offset, length);
+    }
+}
+
+static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt, int pkt_len) {
     net_command_3int_t *cmd = (net_command_3int_t *)pkt;
     uint32_t fad = ntohl(cmd->value0);
     uint32_t addr = ntohl(cmd->value1);
@@ -2461,15 +2475,33 @@ static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt) {
         return;
     }
     uint32_t sectors = (bytes + 2047) / 2048;
+    uint32_t ahead = 0;
+
+    /* The loader says with a fourth number that it takes the data at once. */
+    if(pkt_len >= (int)sizeof(*cmd) + 4 && dedup_is_capturing() && bytes <= CDFS_DIRECT_MAX_BYTES) {
+        memcpy(&ahead, pkt + sizeof(*cmd), 4);
+        ahead = ntohl(ahead) == NET_CDFS_AHEAD_BYTES;
+    }
+
     uint8_t *buf = malloc((size_t)sectors * 2048);
     if(!buf) {
         net_send_cmd(ctx, NET_CMD_RETVAL, (uint32_t)-1, (uint32_t)-1, NULL, 0);
         return;
     }
-    if(!cdfs_read_info(ctx, fad, buf, bytes))
+    int info = cdfs_read_info(ctx, fad, buf, bytes);
+    if(!info)
         cdfs_read_sectors(ctx, fad, sectors, buf);
-    ctx->transport->send_data(ctx, buf, addr, bytes);
-    net_send_cmd(ctx, NET_CMD_RETVAL, 0, 0, NULL, 0);
+    if(ahead) {
+        net_send_cdfs_data(ctx, 0, buf, bytes);
+        if(!info) {
+            cdfs_read_sectors(ctx, fad + sectors, 1, buf);
+            net_send_cdfs_data(ctx, NET_CDFS_AHEAD_CHUNK, buf, NET_CDFS_AHEAD_BYTES);
+        }
+        net_send_cmd(ctx, NET_CMD_RETVAL, NET_CDFS_DIRECT, 0, NULL, 0);
+    } else {
+        ctx->transport->send_data(ctx, buf, addr, bytes);
+        net_send_cmd(ctx, NET_CMD_RETVAL, 0, 0, NULL, 0);
+    }
     free(buf);
 }
 
@@ -2774,7 +2806,7 @@ static int do_network_console(kostool_context_t *ctx) {
         else if(!memcmp(buffer, NET_SYSCALL_READDIR, 4))
             net_syscall_readdir(ctx, buffer, pkt_len);
         else if(!memcmp(buffer, NET_SYSCALL_CDFSREAD, 4))
-            net_syscall_cdfs_read(ctx, buffer);
+            net_syscall_cdfs_read(ctx, buffer, pkt_len);
         else if(!memcmp(buffer, NET_SYSCALL_GDBPACKET, 4))
             net_syscall_gdbpacket(ctx, buffer);
         else if(!memcmp(buffer, NET_SYSCALL_REWINDDIR, 4))
