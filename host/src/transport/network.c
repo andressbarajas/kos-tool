@@ -51,8 +51,10 @@
 #define WII_IPC_RX_DELAY_COUNT        1    /* packets per burst */
 #define PS2_BBA_RX_FIFO_DELAY_TIME    1200 /* microseconds */
 #define PS2_BBA_RX_FIFO_DELAY_COUNT   1    /* packets per burst */
+/* Eight packets in 1000 us is just under the 100 Mbit speed of the Xbox, and
+ * half of its 16 receive slots.  Measured: 12 can lose hundreds of packets. */
 #define XBOX_NVNET_RX_DELAY_TIME      1000 /* microseconds */
-#define XBOX_NVNET_RX_DELAY_COUNT     1    /* packets per burst */
+#define XBOX_NVNET_RX_DELAY_COUNT     8    /* packets per burst */
 
 
 #define DEFAULT_RX_FIFO_DELAY   (NET_PACKET_TIMEOUT_USEC / 51)
