@@ -21,6 +21,7 @@ go:
     movl    %esp, go_save_esp
 
     movl    4(%esp), %eax           /* program entry address */
+    andl    $-16, %esp              /* the i386 ABI: 16-byte aligned at a call */
     call    *%eax                   /* run it; a plain ret comes back here    */
 
 go_return:

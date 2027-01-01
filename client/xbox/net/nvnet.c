@@ -65,7 +65,7 @@
 #define NvRegIrqStatus            0x000  /* read-to-ack in ISR      1e9f64 */
 #define NvRegIrqMask              0x004  /* =0x5f enable / 0 poll   1e9f77 */
 #define NvRegPollingInterval      0x00c  /* OPEN: unreferenced             */
-#define NvRegMisc1                0x080  /* =0x3b0f3e; duplex bit1  1e9e83 */
+#define NvRegMisc1                0x080  /* bit1 = half duplex      1e9e83 */
 #define NvRegTransmitterControl   0x084  /* start=1 / stop=0        1e92e6 */
 #define NvRegTransmitterStatus    0x088  /* poll bit0 = idle        1e9333 */
 #define NvRegPacketFilterFlags    0x08c  /* =0x7f0020               1e9e79 */
@@ -403,7 +403,8 @@ static int nvnet_init(void) {
     nvnet_setup_rings();
 
     /* Chip config values as written by the dashboard driver (XNET @ 1e9e..). */
-    reg_wr(NvRegMisc1, 0x3b0f3e);
+    reg_wr(NvRegMisc1, 0x3b0f3c);     /* full duplex: at half, a frame that
+                                       * arrives while we send is lost */
     reg_wr(NvRegReg090, 0x5ee);
     reg_wr(NvRegReg09c, 0x7f00);
     reg_wr(NvRegReg0a0, 0x16070f);
@@ -586,6 +587,11 @@ static int nvnet_rx(void) {
 
         if(deliver)
             process_pkt(current_pkt);
+
+        /* The frame ended the wait.  Leave the rest for the next poll: they
+         * would overwrite a RETVAL payload before the syscall reads it. */
+        if(escape_loop)
+            break;
 
         if(processed > RX_RING)
             break;

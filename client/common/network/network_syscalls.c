@@ -185,8 +185,8 @@ void build_send_packet(int command_len) {
  *
  * The request saved for a retransmit is only ever read back on a lossy
  * adapter, so on the others its buffer is free by now and costs no extra RAM.
- * A lossy adapter keeps its saved request, and takes one packet per poll, so
- * nothing can overwrite its reply. */
+ * A lossy adapter keeps its saved request, and takes no packet after the one
+ * that set escape_loop, so nothing can overwrite its reply. */
 unsigned char *net_hold_retval_data(unsigned char *data, unsigned int len) {
     if(bb->lossy || len > KOS_SYSCALL_SAVE_MAX)
         return data;
@@ -262,9 +262,9 @@ static void kos_syscall_wait_for_retval(void) {
         uint64_t deadline;
 
         escape_loop = 0;
-        deadline = t->get_ticks() + timeout_ticks;
-        loop_deadline_ticks = deadline;
+        loop_deadline_ticks = t->get_ticks() + timeout_ticks;
         bb->loop(0);
+        deadline = loop_deadline_ticks; /* the bulk-data handlers moved it */
         loop_deadline_ticks = 0;
 
         /* Did cmd_retval fire, or did the adapter break out on a stall?
