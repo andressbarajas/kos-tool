@@ -41,6 +41,11 @@
  * no loss at 4000 with the adapter at 16 or 32 MHz, loss at 3000 with 16. */
 #define GC_W5500_RX_FIFO_DELAY_TIME   4000 /* microseconds */
 #define GC_W5500_DONEBIN_DELAY_TIME   2000 /* microseconds */
+/* The GameCube BBA has room for two full packets.  Measured: two sent without
+ * a pause arrive, a third is always lost. */
+#define GC_BBA_RX_FIFO_DELAY_TIME     1000 /* microseconds */
+#define GC_BBA_RX_FIFO_DELAY_COUNT    1    /* packets per burst */
+#define GC_BBA_RX_PACKETS             2
 #define WII_LAN_RX_DELAY_TIME         2000 /* microseconds */
 #define WII_WIFI_RX_DELAY_TIME        8000 /* microseconds */
 #define WII_IPC_RX_DELAY_COUNT        1    /* packets per burst */
@@ -548,8 +553,8 @@ got_version:
         }
     } else if(adapter_is_gc_bba(ctx->installed_adapter)) {
         if(!ctx->fast_mode) {
-            ctx->rx_fifo_delay = DC_BBA_RX_FIFO_DELAY_TIME;
-            ctx->rx_fifo_delay_count = DC_BBA_RX_FIFO_DELAY_COUNT;
+            ctx->rx_fifo_delay = GC_BBA_RX_FIFO_DELAY_TIME;
+            ctx->rx_fifo_delay_count = GC_BBA_RX_FIFO_DELAY_COUNT;
         } else {
             ctx->rx_fifo_delay = 0;
         }
@@ -741,6 +746,12 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
     uint32_t current_fifo_delay = ctx->rx_fifo_delay;
     uint32_t donebin_delay = ctx->installed_adapter == ADAPTER_GC_W5500 ? GC_W5500_DONEBIN_DELAY_TIME
                                                                         : NET_PACKET_TIMEOUT_USEC / 10;
+    uint32_t auto_fast_chunks = AUTO_FAST_CHUNK_THRESHOLD;
+
+    if(adapter_is_gc_bba(ctx->installed_adapter)) {
+        donebin_delay = 0; /* the pause after the last packet is enough */
+        auto_fast_chunks = GC_BBA_RX_PACKETS;
+    }
 
     uint32_t num_chunks = (size + chunk_size - 1) / chunk_size;
     diag_total_chunks = num_chunks;
@@ -756,7 +767,7 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
      * measured on HW, an unpaced 49-chunk burst shed 45% and took 4x longer
      * in recovery than the same transfer paced. */
     int auto_fast = (!adapter_is_spi(ctx->installed_adapter) && !is_wii_loader(ctx) &&
-                     !is_ps2_loader(ctx) && num_chunks <= AUTO_FAST_CHUNK_THRESHOLD);
+                     !is_ps2_loader(ctx) && num_chunks <= auto_fast_chunks);
     if(auto_fast)
         current_fifo_delay = 0;
 
