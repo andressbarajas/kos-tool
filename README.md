@@ -259,15 +259,15 @@ sudo apt-get install build-essential pkg-config libelf-dev libusb-1.0-0-dev
 # macOS
 brew install libelf libusb
 
-# Windows (MSYS2 MINGW64)
-pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-libelf mingw-w64-x86_64-libusb make vim
+# Windows (MSYS2 UCRT64)
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libelf mingw-w64-ucrt-x86_64-libusb make vim
 ```
 
 ### Windows
 
-Build from the `MSYS2 MinGW x64` shell, not the plain `MSYS` shell.
-The host build expects the MinGW toolchain (`/mingw64/bin/gcc`) to be on `PATH`,
-which is set up automatically in `MINGW64`.
+Build from the `MSYS2 UCRT64` shell, not the plain `MSYS` shell.
+The host build expects the MinGW toolchain (`/ucrt64/bin/gcc`) to be on `PATH`,
+which is set up automatically in `UCRT64`.
 
 Embedding client firmware into `kos-tool` also requires `xxd`, which is provided
 by the MSYS2 `vim` package.
