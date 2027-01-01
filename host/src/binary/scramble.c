@@ -51,3 +51,41 @@ int dc_descramble(const uint8_t *in, uint8_t *out, size_t size) {
     free(idx);
     return 0;
 }
+
+/*
+ * Count the PC-relative literal loads (mov.l @(disp,PC),Rn) whose literal
+ * lies in a different 32-byte slice and holds a pointer into the image
+ * itself.  Scrambling permutes 32-byte slices, so it leaves loads within a
+ * slice intact but breaks nearly all of these.
+ */
+static size_t literal_pointer_score(const uint8_t *data, size_t size, uint32_t load_addr) {
+    size_t score = 0;
+
+    for(size_t pc = 0; pc + 2 <= size; pc += 2) {
+        if((data[pc + 1] & 0xf0) != 0xd0)
+            continue;
+
+        size_t lit = (pc & ~(size_t)3) + 4 + (size_t)data[pc] * 4;
+        if(lit + 4 > size || lit / SCRAMBLE_SLICE == pc / SCRAMBLE_SLICE)
+            continue;
+
+        uint32_t value = (uint32_t)data[lit] | ((uint32_t)data[lit + 1] << 8) | ((uint32_t)data[lit + 2] << 16) |
+                         ((uint32_t)data[lit + 3] << 24);
+        if(value - load_addr < size)
+            score++;
+    }
+    return score;
+}
+
+int dc_looks_scrambled(const uint8_t *data, size_t size, uint32_t load_addr) {
+    uint8_t *plain = malloc(size ? size : 1);
+    if(!plain || dc_descramble(data, plain, size) != 0) {
+        free(plain);
+        return 0;
+    }
+
+    size_t as_is = literal_pointer_score(data, size, load_addr);
+    size_t descrambled = literal_pointer_score(plain, size, load_addr);
+    free(plain);
+    return descrambled > as_is;
+}

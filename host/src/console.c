@@ -1920,9 +1920,8 @@ static void ser_syscall_rewinddir(kostool_context_t *ctx) {
 }
 
 static void ser_syscall_cdfs_read(kostool_context_t *ctx) {
-    int start = ser_recv_uint(ctx);
+    uint32_t fad = ser_recv_uint(ctx);
     uint32_t num = ser_recv_uint(ctx);
-    start -= 150;
     if(!num || num > MAX_SYSCALL_SIZE / 2048) {
         ser_send_uint(ctx, -1);
         return;
@@ -1937,17 +1936,7 @@ static void ser_syscall_cdfs_read(kostool_context_t *ctx) {
         ser_send_uint(ctx, -1);
         return;
     }
-    memset(buf, 0, bytes);
-    if(ctx->cdfs_fd >= 0) {
-        if(lseek(ctx->cdfs_fd, (off_t)start * 2048, SEEK_SET) != (off_t)-1) {
-            ssize_t rd = read(ctx->cdfs_fd, buf, bytes);
-            if(rd < 0)
-                rd = 0;
-            /* Zero-fill any remainder if short read */
-            if((uint32_t)rd < bytes)
-                memset(buf + rd, 0, bytes - rd);
-        }
-    }
+    cdfs_read_sectors(ctx, fad, num, buf);
     ser_send_data(ctx, buf, bytes);
     free(buf);
 }
@@ -2464,29 +2453,21 @@ static void net_syscall_rewinddir(kostool_context_t *ctx, uint8_t *pkt) {
 
 static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt) {
     net_command_3int_t *cmd = (net_command_3int_t *)pkt;
-    int start = ntohl(cmd->value0) - 150;
+    uint32_t fad = ntohl(cmd->value0);
     uint32_t addr = ntohl(cmd->value1);
     uint32_t bytes = ntohl(cmd->value2);
     if(!bytes || bytes > MAX_SYSCALL_SIZE) {
         net_send_cmd(ctx, NET_CMD_RETVAL, (uint32_t)-1, (uint32_t)-1, NULL, 0);
         return;
     }
-    uint8_t *buf = malloc(bytes);
+    uint32_t sectors = (bytes + 2047) / 2048;
+    uint8_t *buf = malloc((size_t)sectors * 2048);
     if(!buf) {
         net_send_cmd(ctx, NET_CMD_RETVAL, (uint32_t)-1, (uint32_t)-1, NULL, 0);
         return;
     }
-    memset(buf, 0, bytes);
-    if(ctx->cdfs_fd >= 0) {
-        if(lseek(ctx->cdfs_fd, (off_t)start * 2048, SEEK_SET) != (off_t)-1) {
-            ssize_t rd = read(ctx->cdfs_fd, buf, bytes);
-            if(rd < 0)
-                rd = 0;
-            /* Zero-fill any remainder if short read */
-            if((uint32_t)rd < bytes)
-                memset(buf + rd, 0, bytes - rd);
-        }
-    }
+    if(!cdfs_read_info(ctx, fad, buf, bytes))
+        cdfs_read_sectors(ctx, fad, sectors, buf);
     ctx->transport->send_data(ctx, buf, addr, bytes);
     net_send_cmd(ctx, NET_CMD_RETVAL, 0, 0, NULL, 0);
     free(buf);
@@ -2574,11 +2555,8 @@ static void do_dumbterm(kostool_context_t *ctx) {
 
 static int do_serial_console(kostool_context_t *ctx) {
     ser_link_dead = 0;
-    if(ctx->cdfs_enabled && ctx->iso_filename) {
-        ctx->cdfs_fd = open(ctx->iso_filename, O_RDONLY | O_BINARY);
-        if(ctx->cdfs_fd < 0)
-            perror(ctx->iso_filename);
-    }
+    if(ctx->cdfs_enabled)
+        cdfs_open(ctx);
 
     // if (ctx->use_chroot && ctx->chroot_path) {
     //     ctx->fs_ops->chroot(ctx->chroot_path);
@@ -2694,11 +2672,8 @@ static int do_network_console(kostool_context_t *ctx) {
     uint8_t buffer[2048];
     int pkt_len;
 
-    if(ctx->cdfs_enabled && ctx->iso_filename) {
-        ctx->cdfs_fd = open(ctx->iso_filename, O_RDONLY | O_BINARY);
-        if(ctx->cdfs_fd < 0)
-            perror(ctx->iso_filename);
-    }
+    if(ctx->cdfs_enabled)
+        cdfs_open(ctx);
 
     while(1) {
         fflush(stdout);
