@@ -28,11 +28,13 @@ void maple_wait_dma(void) {
 }
 
 __attribute__((aligned(32))) volatile unsigned char dmabuffer[MAPLE_DMA_SIZE];
+unsigned int dmabuffer_chunks = 0;
 
 void *maple_docmd(int port, int unit, int cmd, int datalen, void *data) {
     unsigned int *sendbuf, *recvbuf;
     int to, from;
 
+    dmabuffer_chunks = 0;
     port &= 3;
 
     from = port << 6;

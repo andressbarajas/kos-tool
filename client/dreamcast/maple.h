@@ -56,4 +56,8 @@ void *maple_docmd(int port, int unit, int cmd, int datalen, void *data);
 
 extern __attribute__((aligned(32))) volatile unsigned char dmabuffer[MAPLE_DMA_SIZE];
 
+/* cdfs_syscalls.c keeps a disc sector in dmabuffer between Maple commands:
+ * one bit per chunk that is there. */
+extern unsigned int dmabuffer_chunks;
+
 #endif /* KOSLOAD_DC_MAPLE_H */

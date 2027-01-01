@@ -32,6 +32,7 @@ void cmd_reboot(void);
 void cmd_execute(ether_header_t *ether, ip_header_t *ip, udp_header_t *udp, command_t *command);
 void cmd_loadbin(ip_header_t *ip, udp_header_t *udp, command_t *command);
 void cmd_partbin(command_t *command);
+void cmd_cdfsdata(command_t *command); /* Dreamcast only */
 void cmd_donebin(ip_header_t *ip, udp_header_t *udp, command_t *command);
 void cmd_sendbinq(ip_header_t *ip, udp_header_t *udp, command_t *command);
 void cmd_sendbin(ip_header_t *ip, udp_header_t *udp, command_t *command);

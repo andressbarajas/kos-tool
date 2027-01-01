@@ -13,9 +13,13 @@
 #include <kosload/net_stack.h>
 #include "packet.h"
 #include <kosload/commands.h>
+#include <kosload/memfuncs.h>
+#include "maple.h"
 
 /* From network_syscalls.c */
 extern void build_send_packet(int command_len);
+extern unsigned int kos_syscall_seq;
+extern unsigned int syscall_retval;
 
 /* The loader asks the host for a sector by its frame address (FAD), which is its
  * position on the disc.  No real disc is big enough to have this address, so it
@@ -42,16 +46,70 @@ static int gd_next_req_id(void) {
     return (int)gd_next_request_id++;
 }
 
+/* The read in progress: where its data goes, and what is still missing */
+static unsigned char *cdfs_dest = 0;
+static unsigned int cdfs_left;
+static unsigned int cdfs_chunks;
+
+/* Programs mostly read one sector after the other, so the host sends the next
+ * one along.  It waits in the Maple buffer, which is free while a program
+ * runs; dmabuffer_chunks tells whether it is there. */
+static unsigned int cdfs_ahead_fad;
+#define CDFS_AHEAD_COMPLETE 3 /* both chunks of the sector */
+
+static void cdfs_store(unsigned char *dest, void *src, unsigned int bytes) {
+    fast_aligned_memcpy(dest, to_cached(src), bytes);
+    cache_block_purge(dest, (bytes + 31) / 32 + 2);
+}
+
+/* A piece of the answer to a disc read.  The number of the request keeps a
+ * late packet of an earlier read out of memory the program uses again. */
+void cmd_cdfsdata(command_t *command) {
+    unsigned int chunk = ntohl(command->size) >> 16;
+    unsigned int bytes = ntohl(command->size) & 0xffff;
+
+    if(!cdfs_dest || ntohl(command->address) != kos_syscall_seq)
+        return;
+
+    if(chunk >= NET_CDFS_AHEAD_CHUNK) {
+        chunk -= NET_CDFS_AHEAD_CHUNK;
+        fast_aligned_memcpy((unsigned char *)dmabuffer + chunk * NET_CDFS_CHUNK_BYTES,
+                            to_cached(command->data), bytes);
+        dmabuffer_chunks |= 1 << chunk;
+    } else if(!(cdfs_chunks & (1 << chunk))) {
+        cdfs_store(cdfs_dest + chunk * NET_CDFS_CHUNK_BYTES, command->data, bytes);
+        cdfs_chunks |= 1 << chunk;
+        cdfs_left -= bytes;
+    }
+}
+
 /* Have the host write `bytes` bytes for frame address `fad` to `dest`. */
 static void cdfs_host_read(unsigned int fad, void *dest, unsigned int bytes) {
     net_command_3int_t *command = (net_command_3int_t *)(pkt_buf + ETHER_H_LEN + IP_H_LEN + UDP_H_LEN);
+    unsigned int *ahead = (unsigned int *)(command + 1);
 
-    memcpy(command->id, NET_SYSCALL_CDFSREAD, 4);
-    command->value0 = htonl(fad);
-    command->value1 = htonl((unsigned int)dest);
-    command->value2 = htonl(bytes);
-    build_send_packet(sizeof(net_command_3int_t));
-    bb->loop(0);
+    if(bytes == NET_CDFS_AHEAD_BYTES && fad == cdfs_ahead_fad && dmabuffer_chunks == CDFS_AHEAD_COMPLETE) {
+        cdfs_store(dest, (void *)dmabuffer, bytes);
+        return;
+    }
+
+    do {
+        memcpy(command->id, NET_SYSCALL_CDFSREAD, 4);
+        command->value0 = htonl(fad);
+        command->value1 = htonl((unsigned int)dest);
+        command->value2 = htonl(bytes);
+        *ahead = htonl(NET_CDFS_AHEAD_BYTES);
+
+        cdfs_dest = dest;
+        cdfs_left = bytes;
+        cdfs_chunks = 0;
+        dmabuffer_chunks = 0;
+        cdfs_ahead_fad = fad + bytes / 2048;
+
+        build_send_packet(sizeof(net_command_3int_t) + 4);
+        bb->loop(0);
+        cdfs_dest = 0;
+    } while(syscall_retval == NET_CDFS_DIRECT && cdfs_left);
 }
 
 int gdGdcReqCmd(int cmd, int *param) {
@@ -88,6 +146,13 @@ int gdGdcReqCmd(int cmd, int *param) {
         gdStatus = 2;
         return gd_next_req_id();
 
+    case 28: /* DMA stream */
+    case 37: /* PIO stream */
+        /* Not supported.  Fail the request rather than refuse it: KOS tries
+         * a refused one again for 10 ms before it reads the normal way. */
+        gdStatus = -1;
+        return gd_next_req_id();
+
     case 24: /* init disc */
         gdStatus = 2;
         return gd_next_req_id();
@@ -104,7 +169,7 @@ void gdGdcExecServer(void) {
 
 int gdGdcGetCmdStat(int f, int *status) {
     (void)f;
-    if(gdStatus == 0)
+    if(gdStatus <= 0)
         status[0] = 0;
     return gdStatus;
 }
