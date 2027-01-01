@@ -36,6 +36,10 @@
 #define W5500_RX_FIFO_DELAY_COUNT     3    /* packets per burst */
 #define W5500_BULK_RX_FIFO_DELAY_TIME 9000 /* microseconds */
 #define W5500_UPLOAD_WINDOW_SIZE      (32 * 1024)
+/* The GameCube empties the W5500 much faster than the Dreamcast.  Measured:
+ * no loss at 4000 with the adapter at 16 or 32 MHz, loss at 3000 with 16. */
+#define GC_W5500_RX_FIFO_DELAY_TIME   4000 /* microseconds */
+#define GC_W5500_DONEBIN_DELAY_TIME   2000 /* microseconds */
 #define WII_LAN_RX_DELAY_TIME         2000 /* microseconds */
 #define WII_WIFI_RX_DELAY_TIME        8000 /* microseconds */
 #define WII_IPC_RX_DELAY_COUNT        1    /* packets per burst */
@@ -512,7 +516,8 @@ got_version:
     }
 
     if(adapter_is_w5500(ctx->installed_adapter)) {
-        ctx->rx_fifo_delay = W5500_RX_FIFO_DELAY_TIME;
+        ctx->rx_fifo_delay = ctx->installed_adapter == ADAPTER_GC_W5500 ? GC_W5500_RX_FIFO_DELAY_TIME
+                                                                        : W5500_RX_FIFO_DELAY_TIME;
         ctx->rx_fifo_delay_count = W5500_RX_FIFO_DELAY_COUNT;
     } else if(adapter_is_spi(ctx->installed_adapter)) {
         ctx->rx_fifo_delay = DEFAULT_RX_FIFO_DELAY;
@@ -724,6 +729,8 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
     uint32_t chunk_size = ctx->legacy_mode ? NET_LEGACY_PAYLOAD_SIZE : NET_PAYLOAD_SIZE;
     uint32_t pacing_count = 0;
     uint32_t current_fifo_delay = ctx->rx_fifo_delay;
+    uint32_t donebin_delay = ctx->installed_adapter == ADAPTER_GC_W5500 ? GC_W5500_DONEBIN_DELAY_TIME
+                                                                        : NET_PACKET_TIMEOUT_USEC / 10;
 
     uint32_t num_chunks = (size + chunk_size - 1) / chunk_size;
     diag_total_chunks = num_chunks;
@@ -769,7 +776,7 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
     /* Brief delay before DONEBIN to ensure data packets are sent */
     if(!ctx->fast_mode && !auto_fast) {
         uint64_t start = ctx->time_ops->time_usec();
-        while((ctx->time_ops->time_usec() - start) < NET_PACKET_TIMEOUT_USEC / 10)
+        while((ctx->time_ops->time_usec() - start) < donebin_delay)
             ;
         if(ctx->diagnostics_enabled)
             diag_post_stream_wait += ctx->time_ops->time_usec() - start;
@@ -816,7 +823,7 @@ static int network_send_data_once(kostool_context_t *ctx, const uint8_t *data, u
 
         if(!ctx->fast_mode) {
             uint64_t start = ctx->time_ops->time_usec();
-            while((ctx->time_ops->time_usec() - start) < NET_PACKET_TIMEOUT_USEC / 10)
+            while((ctx->time_ops->time_usec() - start) < donebin_delay)
                 ;
             if(ctx->diagnostics_enabled)
                 diag_post_stream_wait += ctx->time_ops->time_usec() - start;
@@ -963,7 +970,8 @@ static int network_send_data(kostool_context_t *ctx, const uint8_t *data, uint32
     /* Large W5500 uploads are split into windows, but each window is still
      * large enough to benefit from slightly slower FIFO pacing. Keep this
      * upload-only delay out of smaller syscall/console transfers. */
-    ctx->rx_fifo_delay = W5500_BULK_RX_FIFO_DELAY_TIME;
+    if(ctx->installed_adapter == ADAPTER_DC_W5500)
+        ctx->rx_fifo_delay = W5500_BULK_RX_FIFO_DELAY_TIME;
 
     while(offset < size) {
         uint32_t chunk = size - offset;
