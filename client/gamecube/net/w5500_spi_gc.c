@@ -4,30 +4,23 @@
  *
  * The W5500 is accessed via SPI-over-EXI, similar to the ENC28J60.
  * Possible EXI locations (same as ENC28J60):
- *   - Memory Card Slot A:  Channel 0, Device 0  (32 MHz)
- *   - Memory Card Slot B:  Channel 1, Device 0  (32 MHz)
- *   - Serial Port 1 (BBA): Channel 0, Device 2  (16 MHz max)
- *   - Serial Port 2:       Channel 2, Device 0  (32 MHz)
+ *   - Memory Card Slot A:  Channel 0, Device 0
+ *   - Memory Card Slot B:  Channel 1, Device 0
+ *   - Serial Port 1 (BBA): Channel 0, Device 2
+ *   - Serial Port 2:       Channel 2, Device 0
  *
  * Detection probes all locations, soft-resets the W5500, and checks
- * the version register (0x04) to confirm a W5500 is present.
+ * the version register (0x04) to confirm a W5500 is present.  It then
+ * runs at 32 MHz if the chip passes a check at that speed, else at 16 MHz.
  */
 
 #include "../../common/drivers/w5500.h"
 #include "../exi.h"
 
-/* Runtime EXI location (set by detection) */
+/* Runtime EXI location and clock (set by detection) */
 static int w5500_channel = -1;
 static int w5500_device = -1;
-
-/* ===== EXI helpers ===== */
-
-static int w5500_exi_speed(void) {
-    /* Serial Port 1 (ch0, dev2) is limited to 16 MHz */
-    if(w5500_channel == 0 && w5500_device == 2)
-        return EXI_CLK_16MHZ;
-    return EXI_CLK_32MHZ;
-}
+static int w5500_clock = EXI_CLK_16MHZ;
 
 /* ===== SPI Implementation via EXI ===== */
 
@@ -42,7 +35,7 @@ static void gc_w5500_spi_shutdown(void) {
 }
 
 static void gc_w5500_spi_cs_assert(void) {
-    exi_select(w5500_channel, w5500_device, w5500_exi_speed());
+    exi_select(w5500_channel, w5500_device, w5500_clock);
 }
 
 static void gc_w5500_spi_cs_deassert(void) {
@@ -87,6 +80,39 @@ static void gc_w5500_spi_read_data(unsigned char *buf, int len) {
         unsigned int val = exi_imm(w5500_channel, 0, 1, EXI_IMM_READ);
         buf[i] = (val >> 24) & 0xFF;
     }
+}
+
+/* Does the W5500 work at w5500_clock?  Write a pattern to its TX memory (2 KB
+ * after a reset) and read it back.  Wrong bits can be rare, so one look at the
+ * version register is not enough; the 64 passes take about 0.2 seconds. */
+static int w5500_clock_works(void) {
+    static const unsigned char write_cmd[3] = {0, 0, (W5500_S0_TX_BLOCK << 3) | W5500_SPI_WRITE};
+    static const unsigned char read_cmd[3] = {0, 0, (W5500_S0_TX_BLOCK << 3) | W5500_SPI_READ};
+    unsigned int seed = 1;
+    int pass, i, ok = 1;
+
+    for(pass = 0; pass < 64 && ok; pass++) {
+        unsigned int check = seed;
+
+        gc_w5500_spi_cs_assert();
+        gc_w5500_spi_write_data(write_cmd, 3);
+        for(i = 0; i < 2048; i++) {
+            seed = seed * 1103515245 + 12345;
+            gc_w5500_spi_write_byte(seed >> 16);
+        }
+        gc_w5500_spi_cs_deassert();
+
+        gc_w5500_spi_cs_assert();
+        gc_w5500_spi_write_data(read_cmd, 3);
+        for(i = 0; i < 2048; i++) {
+            check = check * 1103515245 + 12345;
+            if(gc_w5500_spi_read_byte() != ((check >> 16) & 0xFF))
+                ok = 0;
+        }
+        gc_w5500_spi_cs_deassert();
+    }
+
+    return ok;
 }
 
 /* ===== SPI Ops Table ===== */
@@ -171,6 +197,12 @@ static int w5500_probe_exi(int channel, int device) {
     if(ver == W5500_VERSION_EXPECTED) {
         w5500_channel = channel;
         w5500_device = device;
+
+        /* Not every console manages 32 MHz: a PicoBoot, wired the common
+         * way, shares the lines of channel 0. */
+        w5500_clock = EXI_CLK_32MHZ;
+        if(!w5500_clock_works())
+            w5500_clock = EXI_CLK_16MHZ;
         return 1;
     }
 
