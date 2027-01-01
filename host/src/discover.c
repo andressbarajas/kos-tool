@@ -32,6 +32,7 @@
 
 #include <kosload/protocol.h>
 #include <kostool/discover.h>
+#include <kostool/platform.h>
 
 /* Maximum subnet size to scan (number of host addresses).
  * /22 = 1022 hosts.  Larger subnets are skipped. */
@@ -212,7 +213,7 @@ cleanup:
 #else
     static char ip_str[INET_ADDRSTRLEN];
 
-    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int sock = (int)platform_get_socket_ops()->udp_socket();
     if(sock < 0)
         return NULL;
 

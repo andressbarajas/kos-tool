@@ -16,6 +16,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #else
+#include <errno.h>
 #include <arpa/inet.h>
 #endif
 
@@ -447,6 +448,7 @@ static int prepare_comms(kostool_context_t *ctx) {
     uint8_t buffer[2048];
     uint64_t start = ctx->time_ops->time_usec();
     int recv_len = -1;
+    char send_error[96] = "";
 
     /* Start with v2 socket unless forcing legacy */
     if(ctx->force_legacy)
@@ -461,7 +463,15 @@ static int prepare_comms(kostool_context_t *ctx) {
      * so flipping on a single dropped packet can wrongly commit us to the
      * legacy port even when the v2 console path needs 53535. */
     while((ctx->time_ops->time_usec() - start) < NET_HANDSHAKE_TIMEOUT_USEC) {
-        send_cmd(ctx, NET_CMD_VERSION, encoded_ver, 0, NULL, 0);
+        if(send_cmd(ctx, NET_CMD_VERSION, encoded_ver, 0, NULL, 0) == 0) {
+            send_error[0] = '\0';
+        } else {
+#ifdef _WIN32
+            snprintf(send_error, sizeof(send_error), " (send failed: Winsock error %d)", WSAGetLastError());
+#else
+            snprintf(send_error, sizeof(send_error), " (send failed: %s)", strerror(errno));
+#endif
+        }
         recv_len = recv_resp(ctx, buffer, sizeof(buffer), NET_PACKET_TIMEOUT_USEC);
         if(recv_len <= 0)
             continue; /* timeout: stay on this socket and resend */
@@ -475,7 +485,7 @@ static int prepare_comms(kostool_context_t *ctx) {
     }
 
     if(!kostool_quiet_open)
-        fprintf(stderr, "No network loader response from %s\n", ctx->hostname);
+        fprintf(stderr, "No network loader response from %s%s\n", ctx->hostname, send_error);
     return -1;
 
 got_version:

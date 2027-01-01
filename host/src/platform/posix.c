@@ -17,6 +17,25 @@
 
 /* POSIX socket ops */
 
+/* A send that fails with EPIPE (on macOS that includes UDP) also raises
+ * SIGPIPE, which would kill us before the error is reported.  Suppress it
+ * per socket, not process-wide: with SIGPIPE ignored,
+ * `kos-tool -x prog | head` would keep serving the console forever. */
+#ifdef SO_NOSIGPIPE
+#define SEND_FLAGS 0
+#else
+#define SEND_FLAGS MSG_NOSIGNAL
+#endif
+
+static int64_t suppress_sigpipe(int sock) {
+#ifdef SO_NOSIGPIPE
+    const int enable = 1;
+    if(sock >= 0)
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof(enable));
+#endif
+    return sock;
+}
+
 static int posix_socket_init(void) {
     return 0;
 }
@@ -24,11 +43,11 @@ static void posix_socket_cleanup(void) {
 }
 
 static int64_t posix_udp_socket(void) {
-    return socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    return suppress_sigpipe(socket(AF_INET, SOCK_DGRAM, IPPROTO_IP));
 }
 
 static int64_t posix_tcp_socket(void) {
-    return socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
+    return suppress_sigpipe(socket(PF_INET, SOCK_STREAM, IPPROTO_TCP));
 }
 
 static int posix_bind_listen(int64_t sock, uint16_t port) {
@@ -46,7 +65,7 @@ static int posix_bind_listen(int64_t sock, uint16_t port) {
 }
 
 static int64_t posix_accept(int64_t sock) {
-    return accept((int)sock, NULL, NULL);
+    return suppress_sigpipe(accept((int)sock, NULL, NULL));
 }
 
 static int posix_set_nonblocking(int64_t sock) {
@@ -67,7 +86,7 @@ static int posix_connect(int64_t sock, const char *host, uint16_t port) {
 }
 
 static int posix_send(int64_t sock, const void *data, size_t len) {
-    return (int)send((int)sock, data, len, 0);
+    return (int)send((int)sock, data, len, SEND_FLAGS);
 }
 
 static int posix_recv(int64_t sock, void *buffer, size_t len) {
