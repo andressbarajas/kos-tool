@@ -250,7 +250,8 @@ static void wii_disable_cache(void) {
 }
 
 static void wii_reboot(void) {
-    cache_disable();
+    /* The caches stay on: cache_disable() does not write the changed lines
+     * back, and the loader needs them when it starts again. */
     void (*entry)(void) = (void (*)(void))WII_LOADER_BASE;
     entry();
 }

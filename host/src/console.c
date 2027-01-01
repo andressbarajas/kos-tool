@@ -1409,6 +1409,14 @@ static int net_send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr
         memcpy(buf + 12, data, dsize);
     wire_len = 12 + dsize;
 
+    /* Wii: its network stack delivers nothing more after a packet whose
+     * length is not a multiple of 4, see send_cmd() in network.c.  The
+     * padding goes before the trailer, which must stay at the end. */
+    if(ctx->installed_adapter == ADAPTER_WII_LAN || ctx->installed_adapter == ADAPTER_WII_WIFI) {
+        while(wire_len & 3)
+            buf[wire_len++] = 0;
+    }
+
     /* Echo the KSQ0 trailer on the RETVAL when a syscall dispatch is
      * actively capturing.  Lets the client's cmd_retval drop stale
      * RETVALs from a previously-completed syscall that arrives late.
