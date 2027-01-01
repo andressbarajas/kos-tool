@@ -127,6 +127,7 @@ static unsigned char dc_w5500_spi_read_byte(void) {
 
     for(i = 0; i < 8; i++) {
         SCSPTR2_REG = tmp;                              /* SCLK low, MOSI high */
+        (void)SCSPTR2_REG;                              /* let MISO settle: 0s were read as 1s */
         SCSPTR2_REG = tmp | PTR2_CTSDT;                 /* SCLK high */
         val = (val << 1) | (SCSPTR2_REG & PTR2_SPB2DT); /* Sample MISO */
     }
