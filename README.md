@@ -334,7 +334,7 @@ Options:
   -q           Quiet mode
   -c <path>    Disabled (use -m <path> instead)
   -m <path>    Map /pc/ to <path>
-  -i <iso>     Enable CDFS redirection with <iso>
+  -i <iso>     Enable CDFS redirection with <iso> (.iso or .cdi)
   -g           Start GDB server on port 2159
   -e           Alternate 115200/230400 baud
   -E           Use external clock
@@ -411,6 +411,10 @@ kos-tool.exe -t COM4 -b 500000 -x program.elf                      # Windows
 
 # CDFS redirection — serve an ISO to the program
 kos-tool -t 192.168.1.100 -i game.iso -x program.elf
+
+# Run a Dreamcast game from a .cdi disc image. No disc is needed: kos-tool starts
+# the game, and the Dreamcast reads the game's files from the image on your computer
+kos-tool -t 192.168.1.100 -x game.cdi
 
 # Performance diagnostics
 kos-tool -t dhcp --diag -x program.elf

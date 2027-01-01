@@ -37,4 +37,9 @@ int binary_auto_load(const char *filename, uint32_t default_addr, uint32_t *entr
 /* Dreamcast binary descrambling */
 int dc_descramble(const uint8_t *in, uint8_t *out, size_t size);
 
+/* Returns 1 if a raw SH4 binary loaded at load_addr reads as code only after
+ * descrambling.  Discs that boot through a patched IP.BIN carry an
+ * unscrambled 1ST_READ.BIN, so the file name alone does not say. */
+int dc_looks_scrambled(const uint8_t *data, size_t size, uint32_t load_addr);
+
 #endif /* KOSTOOL_BINARY_H */

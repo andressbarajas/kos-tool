@@ -15,9 +15,12 @@
 #include <kostool/firmware.h>
 #include <kostool/config.h>
 #include <kostool/gdb.h>
+#include <kostool/cdfs.h>
+#include <kostool/cdi.h>
 
 /* Forward declarations */
 uint32_t upload(kostool_context_t *ctx, const char *filename, uint32_t address);
+uint32_t upload_cdi(kostool_context_t *ctx, const char *filename);
 int download(kostool_context_t *ctx, const char *filename, uint32_t address, uint32_t size);
 int execute_command(kostool_context_t *ctx, uint32_t address);
 int do_console(kostool_context_t *ctx);
@@ -220,6 +223,7 @@ static void usage(void) {
     printf("       kostool [options] -T <profile>\n\n");
     printf("Commands:\n");
     printf("  -x <file>    Upload and execute <file>\n");
+    printf("               A Dreamcast .cdi runs its boot file with the image as the disc\n");
     printf("     [-- args] Pass arguments to loaded program (must be last)\n");
     printf("  -u <file>    Upload <file>\n");
     printf("  -d <file>    Download to <file>\n");
@@ -235,7 +239,7 @@ static void usage(void) {
     printf("  -q           Quiet mode\n");
     printf("  -c <path>    Disabled (use -m <path> instead)\n");
     printf("  -m <path>    Map /pc/ to <path>\n");
-    printf("  -i <iso>     Enable CDFS redirection with <iso>\n");
+    printf("  -i <iso>     Enable CDFS redirection with <iso> (.iso or .cdi)\n");
     printf("  -g           Start GDB server on port %d\n", NET_GDB_PORT);
     printf("  -e           Alternate 115200/230400 baud\n");
     printf("  -E           Use external clock\n");
@@ -560,11 +564,25 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    /* Running a CDI: the same image is the program's disc, unless -i
+     * named another one. */
+    if(command == 'x' && filename && cdi_filename_matches(filename) && !ctx.cdfs_enabled) {
+        ctx.iso_filename = filename;
+        ctx.cdfs_enabled = 1;
+    }
+
     /* CDFS redirection requires the console/fileserver loop to serve
      * read requests from the DC.  Force console on if -i was specified,
      * matching legacy dc-tool-ip behaviour. */
     if(ctx.cdfs_enabled && !ctx.console_enabled)
         ctx.console_enabled = 1;
+
+    /* Open the image now, so a bad one is reported before anything is
+     * uploaded rather than as a dead disc once the program is running. */
+    if(ctx.cdfs_enabled && cdfs_open(&ctx) != 0) {
+        ctx.transport->shutdown(&ctx);
+        return 1;
+    }
 
     if(ctx.console_enabled)
         printf("Console enabled\n");
@@ -602,7 +620,10 @@ int main(int argc, char *argv[]) {
             ret = 1;
             break;
         }
-        ctx.load_address = upload(&ctx, filename, ctx.load_address);
+        if(cdi_filename_matches(filename))
+            ctx.load_address = upload_cdi(&ctx, filename);
+        else
+            ctx.load_address = upload(&ctx, filename, ctx.load_address);
         if(ctx.load_address == 0) {
             ret = 1;
             break;

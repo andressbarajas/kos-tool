@@ -8,6 +8,10 @@
 #include <kostool/transport.h>
 #include <kostool/platform.h>
 #include <kostool/binary.h>
+#include <kostool/cdi.h>
+
+/* Where the Dreamcast boot ROM loads a disc's boot file. */
+#define DC_BOOT_FILE_ADDR 0x8c010000u
 
 struct upload_state {
     kostool_context_t *ctx;
@@ -109,4 +113,66 @@ uint32_t upload(kostool_context_t *ctx, const char *filename, uint32_t address) 
     }
 
     return entry_addr;
+}
+
+/* Upload the boot executable of a Dreamcast CDI image (1ST_READ.BIN unless
+ * its IP.BIN says otherwise).  Returns the entry address, or 0 on failure. */
+uint32_t upload_cdi(kostool_context_t *ctx, const char *filename) {
+    cdi_image_t img;
+    uint8_t    *data = NULL;
+    size_t      size = 0;
+    char        name[17];
+
+    printf("Upload <%s>\n", filename);
+
+    if(ctx->console_type != CONSOLE_DC) {
+        fprintf(stderr, "%s: CDI images can only be run on a Dreamcast\n", filename);
+        return 0;
+    }
+
+    if(cdi_open(filename, &img) != 0)
+        return 0;
+    int ok = cdi_extract_boot_file(&img, &data, &size, name) == 0;
+    cdi_close(&img);
+    if(!ok)
+        return 0;
+
+    /* A disc made for the stock boot ROM carries a scrambled boot file;
+     * one that boots through a patched IP.BIN carries it in the clear. */
+    int scrambled = ctx->force_descramble || dc_looks_scrambled(data, size, DC_BOOT_FILE_ADDR);
+    if(scrambled) {
+        uint8_t *plain = malloc(size);
+        if(!plain || dc_descramble(data, plain, size) != 0) {
+            free(plain);
+            free(data);
+            fprintf(stderr, "Upload failed\n");
+            return 0;
+        }
+        free(data);
+        data = plain;
+    }
+    printf("Boot file %s, %zu bytes, %s\n", name, size, scrambled ? "descrambled" : "not scrambled");
+    printf("Section .raw, lma 0x%08x, size %zu\n", DC_BOOT_FILE_ADDR, size);
+
+    uint64_t start = ctx->time_ops->time_usec();
+    int      ret = ctx->transport->send_data(ctx, data, DC_BOOT_FILE_ADDR, (uint32_t)size);
+    free(data);
+    if(ret != 0) {
+        fprintf(stderr, "Upload failed\n");
+        return 0;
+    }
+
+    uint64_t elapsed = ctx->time_ops->time_usec() - start;
+    double   secs = elapsed / 1000000.0;
+    if(secs > 0)
+        printf("Transferred %zu bytes at %0.f bytes / sec\n", size, size / secs);
+
+    if(ctx->diagnostics_enabled) {
+        ctx->diagnostics_uploaded_bytes += size;
+        ctx->diagnostics_upload_sections += 1;
+        printf("[diag] upload total: %zu bytes, 1 sections, %.3f ms, %.2f MiB/s\n", size,
+               (double)elapsed / 1000.0, secs > 0 ? ((double)size / secs) / (1024.0 * 1024.0) : 0.0);
+    }
+
+    return DC_BOOT_FILE_ADDR;
 }

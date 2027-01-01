@@ -84,6 +84,8 @@ typedef struct kostool_context {
     /* CDFS state */
     int cdfs_enabled;
     int cdfs_fd;
+    void *cdfs_cdi; /* cdi_image_t * when the image is a CDI, else NULL */
+    int cdfs_toc_served; /* the loader asked for the image's real TOC */
     const char *iso_filename;
 
     /* Fileserver state */
