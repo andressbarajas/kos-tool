@@ -49,7 +49,8 @@
 #define WII_LAN_RX_DELAY_TIME         2000 /* microseconds */
 #define WII_WIFI_RX_DELAY_TIME        8000 /* microseconds */
 #define WII_IPC_RX_DELAY_COUNT        1    /* packets per burst */
-#define PS2_BBA_RX_FIFO_DELAY_TIME    1200 /* microseconds */
+/* Measured: the PS2 loses many packets below 800. */
+#define PS2_BBA_RX_FIFO_DELAY_TIME    850  /* microseconds */
 #define PS2_BBA_RX_FIFO_DELAY_COUNT   1    /* packets per burst */
 /* Eight packets in 1000 us is just under the 100 Mbit speed of the Xbox, and
  * half of its 16 receive slots.  Measured: 12 can lose hundreds of packets. */

@@ -589,7 +589,8 @@ int ps2_smap_poll(void *out_buf, uint32_t buf_size, uint32_t *out_len) {
     uint32_t pkt_len;
     uint32_t pkt_seq;
     uint32_t i;
-    volatile uint8_t *src;
+    uint32_t word;
+    volatile uint32_t *src;
     uint8_t *dst;
 
     if(out_len)
@@ -621,11 +622,19 @@ int ps2_smap_poll(void *out_buf, uint32_t buf_size, uint32_t *out_len) {
      * Because g_rx_data_view goes through the SBUS-bridge alias the
      * read hits physical RAM directly — no EE-side cache invalidate
      * needed.  The caller passes the destination as the +2 alignment
-     * offset of current_pkt so this is the only copy on the path. */
-    src = g_rx_data_view + slot * g_rx_slot_size;
+     * offset of current_pkt so this is the only copy on the path.
+     * Every read crosses the slow bus to the IOP, so take four bytes at
+     * a time.  The destination is not word-aligned, hence the memcpy. */
+    src = (volatile uint32_t *)(g_rx_data_view + slot * g_rx_slot_size);
     dst = (uint8_t *)out_buf;
-    for(i = 0; i < pkt_len; i++)
-        dst[i] = src[i];
+    for(i = 0; i + 4 <= pkt_len; i += 4) {
+        word = src[i / 4];
+        __builtin_memcpy(dst + i, &word, 4);
+    }
+    if(i < pkt_len) {
+        word = src[i / 4];
+        __builtin_memcpy(dst + i, &word, pkt_len - i);
+    }
 
     if(out_len)
         *out_len = pkt_len;
