@@ -144,8 +144,9 @@ static void gc_disable_cache(void) {
 }
 
 static void gc_reboot(void) {
-    /* Jump back to kosload entry point (GC_LOADER_BASE from mk/memory.mk) */
-    cache_disable();
+    /* Jump back to kosload entry point (GC_LOADER_BASE from mk/memory.mk).
+     * Leave the caches on: cache_disable() drops unwritten D-cache lines and
+     * nothing turns the caches on again, so the restarted loader dies. */
     void (*entry)(void) = (void (*)(void))GC_LOADER_BASE;
     entry();
 }

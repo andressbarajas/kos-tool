@@ -779,17 +779,12 @@ static int enc28j60_rx(void) {
         }
 
         /* Validate: check "Received OK" bit and reasonable length */
-        if((pkt_status & 0x0080) && pkt_len >= 18 && pkt_len <= (RX_PKT_BUF_SIZE + 4)) {
-            /* Subtract 4-byte CRC for actual payload */
-            unsigned short payload_len = pkt_len - 4;
+        bool pkt_ok = (pkt_status & 0x0080) && pkt_len >= 18;
 
-            /* Read packet data directly into current_pkt buffer */
-            enc_read_buffer(raw_current_pkt + 2, payload_len);
-
-            /* Process the packet */
-            process_pkt(current_pkt);
-            processed++;
-        }
+        /* Read packet data directly into current_pkt buffer, without the
+         * 4-byte CRC */
+        if(pkt_ok)
+            enc_read_buffer(raw_current_pkt + 2, pkt_len - 4);
 
         /* Advance next packet pointer */
         next_pkt_ptr = pkt_next;
@@ -807,6 +802,13 @@ static int enc28j60_rx(void) {
 
         /* Decrement hardware packet counter */
         enc_set_bits(ECON2, ECON2_PKTDEC);
+
+        /* Process the packet last: an EXEC runs the whole program in here and
+         * then re-inits the adapter, so the ring state above would be stale. */
+        if(pkt_ok) {
+            process_pkt(current_pkt);
+            processed++;
+        }
     }
 
     return processed;
