@@ -9,6 +9,7 @@
 
 #include <kosload/protocol.h>
 #include <kosload/serial_io.h>
+#include <kosload/memfuncs.h>
 
 /* From serial_transport.c */
 extern void load_data_block_general(unsigned char *addr,
@@ -46,6 +47,9 @@ int gdGdcReqCmd(int cmd, int *param) {
         put_uint(param[0]); /* starting sector */
         put_uint(param[1]); /* number of sectors */
         load_data_block_general((unsigned char *)param[2], param[1] * 2048, 0);
+        /* A real drive writes to RAM, so don't leave the data in the cache:
+         * a program that reads it uncached would get what was there before. */
+        cache_block_purge((void *)param[2], param[1] * 2048 / 32 + 2);
         param[3] = 0;
         gdStatus = 2;
         return gd_next_req_id();
