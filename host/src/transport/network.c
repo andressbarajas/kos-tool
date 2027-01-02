@@ -205,6 +205,7 @@ static int recv_data_max_rerequests(const kostool_context_t *ctx) {
  * Filter on addr/size for the commands that have a deterministic echo
  * (LOADBIN ACK echoes back load_address + load_size; EXEC ACK echoes
  * back the exec address + flags; SETRTC echoes back the timestamp).
+ * MAPLE echoes the address too, and network_maple() puts a number there.
  * Other commands (DONEBIN, VERSION, ...) are still id-matched only
  * because their replies don't carry a meaningful addr/size.
  */
@@ -219,6 +220,8 @@ static int command_ack_matches(const uint8_t *buffer, int rv, const char expecte
     if(memcmp(expected, NET_CMD_LOADBIN, 4) == 0 || memcmp(expected, NET_CMD_EXECUTE, 4) == 0 ||
        memcmp(expected, NET_CMD_SETRTC, 4) == 0)
         return ntohl(reply->address) == addr && ntohl(reply->size) == size;
+    if(memcmp(expected, NET_CMD_MAPLE, 4) == 0)
+        return ntohl(reply->address) == addr;
 
     return 1;
 }
@@ -1273,17 +1276,17 @@ static int network_free_stuck_loader(kostool_context_t *ctx) {
 
 static int network_maple(kostool_context_t *ctx, const uint8_t *cmd, size_t cmd_size, uint8_t *resp,
                          size_t *resp_size) {
-    uint8_t buffer[2048];
+    static uint32_t number;
+    uint8_t buffer[2048] = { 0 };
 
-    prepare_comms(ctx);
-
-    send_cmd(ctx, NET_CMD_MAPLE, 0, 0, cmd, (uint32_t)cmd_size);
-    int rv = recv_resp(ctx, buffer, sizeof(buffer), NET_PACKET_TIMEOUT_USEC);
-    if(rv <= 0)
+    if(prepare_comms(ctx) != 0 || send_and_wait(ctx, NET_CMD_MAPLE, ++number, 0, cmd, (uint32_t)cmd_size, buffer,
+                                                sizeof(buffer), NET_CMD_MAPLE) != 0)
         return -1;
 
     net_command_t *pkt = (net_command_t *)buffer;
     uint32_t       data_len = ntohl(pkt->size);
+    if(data_len > sizeof(buffer) - NET_COMMAND_LEN)
+        return -1;
     if(resp && resp_size) {
         if(data_len > *resp_size)
             data_len = (uint32_t)*resp_size;
