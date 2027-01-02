@@ -36,8 +36,9 @@ extern kosload_info_t kosload_info;
 /* ===== Global state ===== */
 
 /* Buffer for LZO compression/decompression.
- * 16384 + 16384/64 + 16 + 3 = 16659 bytes */
-static unsigned char compress_buffer[16384 + 256 + 19];
+ * 16384 + 16384/64 + 16 + 3 = 16659 bytes
+ * maple_command() uses it too, and needs it word aligned. */
+static unsigned char compress_buffer[16384 + 256 + 19] __attribute__((aligned(4)));
 
 /* Work memory for LZO compression (provided by host via 'G' command,
  * or by loaded programs via assign_wrkmem syscall in serial_syscalls.c) */
@@ -233,6 +234,46 @@ void load_data_block_general(unsigned char *addr, unsigned int total, unsigned i
         draw_progress(realtotal, realtotal);
 }
 
+/* Pass a Maple packet on to a controller or VMU, and send the answer back.
+ *
+ * The packet is port, unit, command and number of words, then the words.  Both
+ * ways a checksum follows: a damaged byte could overwrite the wrong block of a
+ * VMU.  The answer has its size in front; 0 means the packet was damaged and
+ * not passed on. */
+static void maple_command(void)
+{
+    const target_ops_t *t = common_get_target();
+    unsigned char *packet = compress_buffer;
+    unsigned char *answer;
+    unsigned int size = 4;
+    unsigned int sum = 0;
+    unsigned int i;
+
+    for (i = 0; i < size; i++) {
+        packet[i] = serial_io_getchar();
+        sum = sum * 31 + packet[i];
+        if (i == 3)
+            size += packet[3] * 4;
+    }
+    if (get_uint() != sum || !t->maple_docmd) {
+        put_uint(0);
+        return;
+    }
+
+    do {
+        answer = t->maple_docmd(packet[0], packet[1], packet[2], packet[3], packet + 4);
+    } while ((signed char)answer[0] == -4); /* the device asks to try again */
+
+    size = (signed char)answer[0] < 0 ? 4 : (answer[3] + 1) * 4;
+    put_uint(size);
+    sum = 0;
+    for (i = 0; i < size; i++) {
+        serial_io_putchar(answer[i]);
+        sum = sum * 31 + answer[i];
+    }
+    put_uint(sum);
+}
+
 /* ===== Transport main loop ===== */
 
 static void serial_restore_screen(void)
@@ -258,6 +299,8 @@ static int serial_transport_init(void)
         kosload_info.capabilities |= KOSLOAD_CAP_CDFS_REDIR;
     if (target_get_ops()->fw_update_prepare)
         kosload_info.capabilities |= KOSLOAD_CAP_FW_PREPARE;
+    if (target_get_ops()->maple_docmd)
+        kosload_info.capabilities |= KOSLOAD_CAP_MAPLE;
     kosload_info.adapter = installed_adapter;
     kosload_info.baud_rate = SERIAL_DEFAULT_SPEED;
     screensaver_init(serial_restore_screen, WHITE);
@@ -423,6 +466,10 @@ static void serial_transport_loop(bool is_main_loop)
         case SERIAL_CMD_CAPABILITIES: /* 'I' - exchange capability bitmasks */
             kosload_info.host_capabilities = get_uint();
             put_uint(kosload_info.capabilities);
+            break;
+
+        case SERIAL_CMD_MAPLE: /* 'M' - Maple packet for a controller or VMU */
+            maple_command();
             break;
 
         case 'V': /* version */

@@ -55,6 +55,11 @@ typedef struct target_ops {
     /* Visible screen size in pixels; 0 means the legacy 640x480 default. */
     uint32_t screen_width;
     uint32_t screen_height;
+
+    /* Optional (Dreamcast): send a Maple packet to a controller or VMU and
+     * return the answer.  `datalen` counts words, and `data` must be word
+     * aligned. */
+    void *(*maple_docmd)(int port, int unit, int cmd, int datalen, void *data);
 } target_ops_t;
 
 /* Target implementations */

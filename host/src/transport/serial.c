@@ -587,10 +587,44 @@ static int serial_reset(kostool_context_t *ctx) {
     return 0;
 }
 
+/* See maple_command() in client/common/serial/serial_transport.c. */
+static int serial_maple(kostool_context_t *ctx, const uint8_t *cmd, size_t cmd_size, uint8_t *resp,
+                        size_t *resp_size) {
+    uint8_t c = SERIAL_CMD_MAPLE;
+    uint8_t answer[4 + 255 * 4];
+    uint32_t size, sum = 0;
+
+    ctx->serial_ops->write(ctx->serial_handle, &c, 1);
+    blread(ctx, &c, 1);
+
+    ctx->serial_ops->write(ctx->serial_handle, cmd, (int)cmd_size);
+    for(size_t i = 0; i < cmd_size; i++)
+        sum = sum * 31 + cmd[i];
+    send_uint(ctx, sum);
+
+    size = recv_uint(ctx);
+    if(size == 0 || size > sizeof(answer))
+        return -1;
+    blread(ctx, answer, (int)size);
+    sum = 0;
+    for(uint32_t i = 0; i < size; i++)
+        sum = sum * 31 + answer[i];
+    if(recv_uint(ctx) != sum)
+        return -1;
+
+    if(resp && resp_size) {
+        if(size > *resp_size)
+            size = (uint32_t)*resp_size;
+        memcpy(resp, answer, size);
+        *resp_size = size;
+    }
+    return 0;
+}
+
 const transport_ops_t serial_transport_ops = {
     .name = "serial",
     .capabilities = TRANSPORT_CAP_COMPRESS | TRANSPORT_CAP_RTC | TRANSPORT_CAP_SPEED_CHANGE |
-                    TRANSPORT_CAP_RESET,
+                    TRANSPORT_CAP_RESET | TRANSPORT_CAP_MAPLE,
     .init = serial_init,
     .shutdown = serial_shutdown,
     .send_data = serial_send_data,
@@ -600,7 +634,7 @@ const transport_ops_t serial_transport_ops = {
     .execute = serial_execute,
     .reset = serial_reset,
     .change_speed = serial_change_speed,
-    .maple_command = NULL,
+    .maple_command = serial_maple,
     .pmcr_command = NULL,
     .set_rtc = serial_set_rtc,
 };
