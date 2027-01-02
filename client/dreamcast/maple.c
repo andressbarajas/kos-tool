@@ -70,5 +70,8 @@ void *maple_docmd(int port, int unit, int cmd, int datalen, void *data) {
     MAPLE(0x18) = 1;
     maple_wait_dma();
 
+    /* The cache may still hold the answer before this one. */
+    CacheBlockInvalidate(to_p1(recvbuf), 1024 / 32);
+
     return recvbuf;
 }
