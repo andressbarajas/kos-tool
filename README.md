@@ -112,7 +112,7 @@ firmware, and it is what the port is developed and tested against.
 * **Homebrew Channel launch** — `wii-load-ip` ships as a `.dol` that boots from the Homebrew Channel
 * **Installable System Menu channel** — `make dist-wii` packs the loader into a Wii channel WAD that installs to the System Menu and launches like a retail channel (no Homebrew Channel required)
 * **Shared protocol** — Wii uses the same network upload/download command protocol as the other consoles
-* **Lossy-link resilience** — the syscall path adds opt-in request sequencing with host-side reply dedup and bounded retransmit, so a dropped request or reply recovers instead of wedging — important on the experimental Wi-Fi path
+* **Lossy-link resilience** — the syscall path adds opt-in request sequencing with host-side reply dedup and retransmit, so a dropped request or reply recovers instead of wedging — important on the experimental Wi-Fi path
 * **DHCP support** — IOS handles address acquisition; the loader displays the current lease
 
 ### Xbox Support

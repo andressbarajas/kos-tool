@@ -25,7 +25,6 @@
 #include <kostool/gdb.h>
 #include <kostool/transport.h>
 #include <kostool/platform.h>
-#include <kostool/dedup.h>
 
 /* Host-side pacing.  Some adapters drop packets if the host sends a long
  * burst with no pause.  After N packets, sleep for the matching delay. */
@@ -263,20 +262,7 @@ static int send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr, ui
         wire_size = padded;
     }
 
-    int ret = ctx->socket_ops->send(ctx->global_socket, buf, wire_size);
-    if(ret < 0)
-        return -1;
-    /* During a dedup capture, save outbound packets so dedup_try_replay()
-     * can resend them on a retransmit (only the Wii retransmits; wired
-     * consoles wait forever, so this is dormant there, not dead).
-     *
-     * But never save SENDBINQ/SENDBIN: replays must have no side effects,
-     * and these *pull* guest memory — replaying one makes the guest re-send
-     * its whole buffer.  read()'s LOADBIN/PARTBIN *pushes* to a fixed
-     * address, so it's safe to replay; the write() pull is not. */
-    if(memcmp(cmd, NET_CMD_SENDBINQ, 4) != 0 && memcmp(cmd, NET_CMD_SENDBIN, 4) != 0)
-        dedup_capture_pkt(buf, wire_size);
-    return 0;
+    return ctx->socket_ops->send(ctx->global_socket, buf, wire_size) < 0 ? -1 : 0;
 }
 
 /*

@@ -1381,7 +1381,8 @@ static void ser_recv_data(kostool_context_t *ctx, void *data, uint32_t total) {
 #define GC_ENC_RETVAL_DELAY_USEC 5000
 #define XBOX_NVNET_RETVAL_DELAY_USEC 5000
 
-/* The last numbered RETVAL.  The console loop repeats it every
+/* The last numbered RETVAL.  It is sent again when the console repeats its
+ * request (dedup_is_repeat).  Besides that the console loop repeats it every
  * NET_PACKET_TIMEOUT_USEC until the console confirms it, because most consoles
  * wait forever for a lost one.  The repeats are limited: a console that lost
  * only the confirmation does not listen until its next request. */
@@ -1445,10 +1446,7 @@ static int net_send_cmd(kostool_context_t *ctx, const char cmd[4], uint32_t addr
        ctx->time_ops && ctx->time_ops->sleep_usec) {
         ctx->time_ops->sleep_usec(XBOX_NVNET_RETVAL_DELAY_USEC);
     }
-    int ret = ctx->socket_ops->send(ctx->global_socket, buf, wire_len);
-    if(ret >= 0)
-        dedup_capture_pkt(buf, wire_len);
-    return ret;
+    return ctx->socket_ops->send(ctx->global_socket, buf, wire_len);
 }
 
 /* True iff the request packet carried a KIR0 inline-return magic at
@@ -2499,8 +2497,10 @@ static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt, int pkt_
         }
         net_send_cmd(ctx, NET_CMD_RETVAL, NET_CDFS_DIRECT, 0, NULL, 0);
     } else {
-        ctx->transport->send_data(ctx, buf, addr, bytes);
-        net_send_cmd(ctx, NET_CMD_RETVAL, 0, 0, NULL, 0);
+        /* If the data did not arrive, have the loader ask again: a disc read
+         * cannot fail, so the program would use whatever is in its buffer. */
+        int failed = ctx->transport->send_data(ctx, buf, addr, bytes) != 0;
+        net_send_cmd(ctx, NET_CMD_RETVAL, failed ? NET_CDFS_DIRECT : 0, 0, NULL, 0);
     }
     free(buf);
 }
@@ -2719,10 +2719,10 @@ static int do_network_console(kostool_context_t *ctx) {
         if(pkt_len < 4)
             continue;
 
-        /* Dedup: extract trailing KSQ0 seq id if present, replay on
-         * duplicate, or set up capture for a fresh request.  Untrailered
-         * packets (legacy dc-load-ip 2.0.1, dc-tool 2.0.x, anything
-         * predating kosload 3.0.0) bypass the cache entirely — preserving
+        /* Dedup: extract trailing KSQ0 seq id if present, answer a
+         * repeated request again, or mark a fresh one as being served.
+         * Untrailered packets (legacy dc-load-ip 2.0.1, dc-tool 2.0.x, anything
+         * predating kosload 3.0.0) bypass this entirely — preserving
          * byte-for-byte the legacy behavior.  Strip the trailer from
          * pkt_len so the per-syscall dispatchers see the legacy payload
          * size they expect; the trailing null below also lands at the
@@ -2731,9 +2731,9 @@ static int do_network_console(kostool_context_t *ctx) {
         uint32_t seq = 0;
         if(dedup_extract_seq(buffer, (size_t)pkt_len, &seq)) {
             pkt_len -= (int)NET_SEQ_TRAILER_LEN;
-            uint64_t now = ctx->time_ops->time_usec();
-            if(dedup_try_replay(seq, now, ctx->socket_ops, ctx->global_socket)) {
-                /* Replayed cached response set — skip dispatch entirely. */
+            if(dedup_is_repeat(seq)) {
+                /* Already done: the console only needs the answer again. */
+                ctx->socket_ops->send(ctx->global_socket, retval_packet, retval_len);
                 continue;
             }
             /* Superseded duplicate (a late retransmit the guest has
@@ -2743,7 +2743,7 @@ static int do_network_console(kostool_context_t *ctx) {
              * Only fresh (seq > high-water) requests fall through. */
             if(dedup_is_stale(seq))
                 continue;
-            dedup_begin_capture(seq, now);
+            dedup_begin_capture(seq);
             dedup_active = 1;
         } else if(!memcmp(buffer, NET_CMD_RETVAL, 4) || !memcmp(buffer, "DC", 2) ||
                   !memcmp(buffer, NET_SYSCALL_WRITE_OLD, 4)) {
@@ -2814,10 +2814,8 @@ static int do_network_console(kostool_context_t *ctx) {
         else if(!memcmp(buffer, NET_SYSCALL_MKDIR, 4))
             net_syscall_mkdir(ctx, buffer);
 
-        /* Commit the captured response set as the live cache.  If a
-         * retransmit of this same seq id arrives within
-         * DEDUP_WINDOW_USEC, dedup_try_replay() above will resend the
-         * captured packets verbatim instead of re-running the syscall. */
+        /* Served.  If this same seq id arrives again, the RETVAL is sent
+         * again above instead of re-running the syscall. */
         if(dedup_active)
             dedup_end_capture();
     }

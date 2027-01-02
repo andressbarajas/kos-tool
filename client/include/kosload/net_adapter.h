@@ -39,6 +39,10 @@
  */
 #define MAX_ETHERNET_FRAME_SIZE 1518
 
+/* Values of adapter_t.lossy, besides 0. */
+#define LINK_LOSSY             1 /* give up after about 4 s: the syscall returns -1 */
+#define LINK_LOSSY_KEEP_ASKING 2 /* never give up */
+
 typedef struct {
     const char *name;
     unsigned char mac[6];
@@ -53,15 +57,17 @@ typedef struct {
     void (*loop)(bool is_main_loop);
     int  (*tx)(unsigned char *pkt, int len);
 
-    /* True if this transport can silently drop datagrams, so the syscall
+    /* Not 0 if this transport can silently drop datagrams, so the syscall
      * layer must use the bounded-wait retransmit (see
      * kos_syscall_wait_for_retval) instead of waiting forever for the
-     * RETVAL.  Defaults to false (raw-NIC drivers on DC/GC/PS2 don't lose
-     * packets); the Wii adapter sets it true for the internal Wi-Fi.
-     * CONTRACT: any adapter that sets this true MUST honor
+     * RETVAL.  The value says what happens when no answer comes at all.
+     * The Wii's internal Wi-Fi and the Xbox use LINK_LOSSY, the DC
+     * Broadband Adapter LINK_LOSSY_KEEP_ASKING; the others leave it 0
+     * (false).
+     * CONTRACT: any adapter that sets this MUST honor
      * loop_deadline_ticks in its loop() — break (with escape_loop clear)
      * once it passes — so the retransmit can fire. */
-    bool lossy;
+    unsigned char lossy;
 } adapter_t;
 
 /* Console-specific adapter.c selects and initializes the active driver. */
@@ -82,9 +88,10 @@ extern int loop_secs_elapsed;
  * only for a lossy adapter (adapter_t.lossy): kos_syscall_wait_for_retval()
  * sets it before bb->loop(0) and that adapter's loop breaks (with
  * escape_loop still clear) when reached, so the syscall layer can
- * retransmit a lost request/reply.  Today only the Wii's internal Wi-Fi
- * sets lossy; reliable transports (DC/GC/PS2 raw NICs, the Wii LAN Adapter)
- * leave it 0 and wait forever for the RETVAL without consulting it. */
+ * retransmit a lost request/reply.  The Wii's internal Wi-Fi, the Xbox and the
+ * DC Broadband Adapter set lossy; the other transports (DC LAN Adapter,
+ * GC/PS2 raw NICs, the Wii LAN Adapter) leave it 0 and wait forever for the
+ * RETVAL without consulting it. */
 extern volatile uint64_t loop_deadline_ticks;
 
 /* All adapter drivers receive into this shared packet buffer. */

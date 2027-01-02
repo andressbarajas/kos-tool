@@ -29,8 +29,8 @@ unsigned char *syscall_data = 0;
 unsigned int syscall_data_len = 0;
 
 /* Per-syscall bounded-wait deadline, armed only for a lossy adapter
- * (adapter_t.lossy — today the Wii's internal Wi-Fi).
- * kos_syscall_wait_for_retval() sets it before bb->loop(0); reliable
+ * (adapter_t.lossy — the Wii's internal Wi-Fi, the Xbox, the DC Broadband
+ * Adapter).  kos_syscall_wait_for_retval() sets it before bb->loop(0); reliable
  * adapters never enter that path, so it stays 0 for them.  Defined here so
  * the variable has exactly one definition across all builds — the extern in
  * <kosload/net_adapter.h> lets the lossy adapter's loop reach it. */
@@ -66,11 +66,10 @@ static uint64_t kos_syscall_timeout_ticks = 0;
 unsigned int kos_syscall_seq = 0;          /* echoed-back seq id of in-flight req */
 static unsigned int kos_syscall_next_seq = 1;
 
-/* Retransmit timing (used only for a lossy adapter — today the Wii's
- * internal Wi-Fi).  Per-attempt *idle* timeout: net_bump_syscall_deadline
- * pushes the deadline forward on every inbound bulk-data packet, so it only
- * fires after a full interval of no progress (lost request or lost RETVAL),
- * never mid-transfer.
+/* Retransmit timing (used only for a lossy adapter, see adapter_t.lossy).
+ * Per-attempt *idle* timeout: net_bump_syscall_deadline pushes the deadline
+ * forward on every inbound bulk-data packet, so it only fires after a full
+ * interval of no progress (lost request or lost RETVAL), never mid-transfer.
  *
  * MUST stay above the host's recovery cadence (NET_PACKET_TIMEOUT_USEC =
  * 250 ms, the rate send_data re-sends DONEBIN while gap-filling a lossy
@@ -79,6 +78,7 @@ static unsigned int kos_syscall_next_seq = 1;
  * gap-fill.  600 ms keeps a 2-interval margin so the host re-arms us first. */
 #define KOS_SYSCALL_RETRY_MS    600
 #define KOS_SYSCALL_MAX_RETRIES 6
+#define KOS_SYSCALL_DOUBLINGS   4 /* LINK_LOSSY_KEEP_ASKING: up to 9.6 s */
 
 #define NET_WRITE_INLINE_MAX 512
 
@@ -165,8 +165,8 @@ void build_send_packet(int command_len) {
 
     /* Save a copy for the retransmit path.  Oversize would mean the
      * syscall built a packet bigger than KOS_SYSCALL_SAVE_MAX (currently
-     * impossible: max command < 1500); leave len 0 so the retransmit loop
-     * just gives up rather than re-tx'ing garbage. */
+     * impossible: max command < 1500); leave len 0 so the syscall waits
+     * without a retransmit rather than re-tx'ing garbage. */
     if(total_len <= KOS_SYSCALL_SAVE_MAX) {
         memcpy(kos_syscall_save_pkt, pkt_buf, total_len);
         kos_syscall_save_len = total_len;
@@ -183,12 +183,20 @@ void build_send_packet(int command_len) {
  * reads it: gdbpacket() returned garbage, and stat() reported success with
  * the caller's buffer never filled.
  *
- * The request saved for a retransmit is only ever read back on a lossy
- * adapter, so on the others its buffer is free by now and costs no extra RAM.
- * A lossy adapter keeps its saved request, and takes no packet after the one
- * that set escape_loop, so nothing can overwrite its reply. */
+ * The request is answered now and never sent again, so the buffer it was
+ * saved in is free and costs no extra RAM.  The cleared length tells
+ * kos_syscall_wait_for_retval() that the answer is here.
+ *
+ * A LINK_LOSSY adapter (Wii Wi-Fi, Xbox) keeps its saved request, and takes no
+ * packet after the one that set escape_loop, so nothing can overwrite its
+ * reply. */
 unsigned char *net_hold_retval_data(unsigned char *data, unsigned int len) {
-    if(bb->lossy || len > KOS_SYSCALL_SAVE_MAX)
+    if(bb->lossy == LINK_LOSSY)
+        return data;
+
+    kos_syscall_save_len = 0;
+
+    if(len > KOS_SYSCALL_SAVE_MAX)
         return data;
 
     memcpy(kos_syscall_save_pkt, data, len);
@@ -213,22 +221,26 @@ void net_bump_syscall_deadline(void) {
 
 /* Wait for the host's RETVAL.
  *
- * Reliable transports (bb->lossy == false — the raw-NIC drivers on
- * DC/GC/PS2, and the Wii's wired LAN Adapter): just bb->loop(0) and wait
- * forever, exactly like dc-load 2.x.  The bounded-wait retransmit is
- * skipped — on a link that doesn't drop packets its per-syscall deadline
+ * Reliable transports (bb->lossy == 0 — the DC LAN Adapter and W5500, the
+ * raw-NIC drivers on GC/PS2, and the Wii's wired LAN Adapter): just
+ * bb->loop(0) and wait forever, exactly like dc-load 2.x.  The bounded-wait
+ * retransmit is skipped — on a link that doesn't drop packets its deadline
  * would fire spuriously and flood the host with duplicate requests (one
  * retransmit for every non-bulk syscall — open/lseek/close/inline write),
  * which collapses write()-heavy programs.
  *
- * Lossy transports (bb->lossy == true — the Wii's internal Wi-Fi over IOS
- * sockets): bounded retries + retransmit, so a single lost request/reply
- * recovers.  This also needs a dedup-aware host (kosload >= 3.0.0); against
- * a legacy host it falls back to wait-forever, since retransmitting could
- * re-execute a non-idempotent syscall (read, lseek, readdir).  On timeout
- * exhaustion the syscall returns -1 by leaving syscall_retval = -1; we clear
- * loop_deadline_ticks before returning so the next syscall starts clean. */
-static void kos_syscall_wait_for_retval(void) {
+ * Lossy transports (bb->lossy != 0 — the Wii's internal Wi-Fi over IOS
+ * sockets, the Xbox, the DC Broadband Adapter): retransmit, so a lost request
+ * or reply recovers.  This also needs a dedup-aware host (kosload >= 3.0.0);
+ * against a legacy host it falls back to wait-forever, since retransmitting
+ * could re-execute a non-idempotent syscall (read, lseek, readdir).
+ *
+ * LINK_LOSSY gives up after KOS_SYSCALL_MAX_RETRIES, and the syscall returns
+ * -1.  LINK_LOSSY_KEEP_ASKING never does, because the host may take any time
+ * to answer: a gdbpacket() is answered when the user types the next GDB
+ * command, and the user can pause kos-tool.  Its waits then get longer, so
+ * that few copies pile up at a host that is busy. */
+void kos_syscall_wait_for_retval(void) {
     const target_ops_t *t;
     uint64_t timeout_ticks;
     int retry;
@@ -239,8 +251,9 @@ static void kos_syscall_wait_for_retval(void) {
         return;
     }
 
-    if(!host_supports_dedup()) {
-        /* Legacy host — old wait-forever semantics. */
+    if(!host_supports_dedup() || kos_syscall_save_len == 0) {
+        /* Legacy host, or nothing to send again — old wait-forever
+         * semantics. */
         bb->loop(0);
         return;
     }
@@ -256,10 +269,13 @@ static void kos_syscall_wait_for_retval(void) {
     timeout_ticks = ms_to_ticks(t->ticks_per_second, KOS_SYSCALL_RETRY_MS);
     if(timeout_ticks == 0)
         timeout_ticks = 1;
-    kos_syscall_timeout_ticks = timeout_ticks;
 
-    for(retry = 0; retry <= KOS_SYSCALL_MAX_RETRIES; retry++) {
+    for(retry = 0;; retry++) {
         uint64_t deadline;
+
+        if(retry > KOS_SYSCALL_MAX_RETRIES && retry <= KOS_SYSCALL_MAX_RETRIES + KOS_SYSCALL_DOUBLINGS)
+            timeout_ticks *= 2;
+        kos_syscall_timeout_ticks = timeout_ticks;
 
         escape_loop = 0;
         loop_deadline_ticks = t->get_ticks() + timeout_ticks;
@@ -269,28 +285,27 @@ static void kos_syscall_wait_for_retval(void) {
 
         /* Did cmd_retval fire, or did the adapter break out on a stall?
          * We can't read `escape_loop` here because the adapter clears it
-         * back to 0 right before returning from loop().  Use the deadline
-         * as the authoritative signal: a return before the deadline means
-         * the only thing that could have ended the loop was
-         * `escape_loop = 1` (set by cmd_retval, the upload handlers,
-         * etc.).  A return at/after the deadline means no packet arrived
-         * for a full interval (the bulk-data handlers push the deadline
-         * forward on every chunk via net_bump_syscall_deadline, so this
-         * only trips on a genuine stall — a lost request or reply — not
-         * on a long-but-progressing transfer). */
-        if(t->get_ticks() < deadline) {
+         * back to 0 right before returning from loop().  cmd_retval clears
+         * the saved length.  For everything else the deadline tells: a
+         * return before it means the only thing that could have ended the
+         * loop was `escape_loop = 1` (set by the upload handlers, etc.).
+         * A return at/after the deadline means no packet arrived for a
+         * full interval (the bulk-data handlers push the deadline forward
+         * on every chunk via net_bump_syscall_deadline, so this only trips
+         * on a genuine stall — a lost request or reply — not on a
+         * long-but-progressing transfer). */
+        if(kos_syscall_save_len == 0 || t->get_ticks() < deadline) {
             /* RETVAL (or other in-band terminator) fired. */
             return;
         }
 
         /* Stalled.  Retransmit the saved request — same seq id, so a host
-         * that already serviced it replays the cached response without
-         * re-running the syscall.  Only a lossy adapter (the Wii wifi)
-         * reaches here.  Copy the saved frame back into pkt_buf and TX
-         * from there — pkt_buf is the buffer every send uses but gets
-         * clobbered by response-building during the wait, hence the
-         * separate save buffer. */
-        if(kos_syscall_save_len == 0 || retry == KOS_SYSCALL_MAX_RETRIES)
+         * that already serviced it sends the RETVAL again without
+         * re-running the syscall.  Only a lossy adapter reaches here.  Copy
+         * the saved frame back into pkt_buf and TX from there — pkt_buf is
+         * the buffer every send uses but gets clobbered by response-building
+         * during the wait, hence the separate save buffer. */
+        if(bb->lossy == LINK_LOSSY && retry == KOS_SYSCALL_MAX_RETRIES)
             break;
         memcpy(pkt_buf, kos_syscall_save_pkt, kos_syscall_save_len);
         bb->tx(pkt_buf, kos_syscall_save_len);
@@ -298,7 +313,7 @@ static void kos_syscall_wait_for_retval(void) {
 
     kos_syscall_timeout_ticks = 0;
 
-    /* Final timeout: surface as -1 to the guest. */
+    /* Gave up: surface as -1 to the guest. */
     syscall_retval = (unsigned int)-1;
     syscall_data = 0;
     syscall_data_len = 0;

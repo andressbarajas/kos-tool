@@ -18,6 +18,7 @@
 
 /* From network_syscalls.c */
 extern void build_send_packet(int command_len);
+extern void kos_syscall_wait_for_retval(void);
 extern unsigned int kos_syscall_seq;
 extern unsigned int syscall_retval;
 
@@ -107,7 +108,7 @@ static void cdfs_host_read(unsigned int fad, void *dest, unsigned int bytes) {
         cdfs_ahead_fad = fad + bytes / 2048;
 
         build_send_packet(sizeof(net_command_3int_t) + 4);
-        bb->loop(0);
+        kos_syscall_wait_for_retval();
         cdfs_dest = 0;
     } while(syscall_retval == NET_CDFS_DIRECT && cdfs_left);
 }

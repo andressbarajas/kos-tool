@@ -114,7 +114,7 @@ static int wii_adapter_init(void) {
      * layer's bounded-wait retransmit; the wired USB LAN Adapter is treated
      * as reliable (wait-forever).  Anything we couldn't positively identify
      * as wired falls on the safe side (lossy → retransmit).  This is the
-     * sole place the bounded-wait is enabled — the common syscall code just
+     * only place the Wii enables it — the common syscall code just
      * checks bb->lossy, no per-console #ifdef. */
     adapter_wii_ios.lossy = (config.interface_type != WII_NET_INTERFACE_WIRED);
 
