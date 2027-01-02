@@ -377,7 +377,9 @@ static bool network_remote_supports_capabilities(const kostool_context_t *ctx) {
 static int query_capabilities(kostool_context_t *ctx, uint32_t *capabilities) {
     uint8_t buffer[2048];
 
-    for(int attempt = 0; attempt < 2; attempt++) {
+    /* Just after a program ends, the Dreamcast LAN Adapter restarts and is
+     * silent for 2 seconds. */
+    for(int attempt = 0; attempt < MAX_CMD_RETRIES; attempt++) {
         uint64_t start = ctx->time_ops->time_usec();
 
         send_cmd(ctx, NET_CMD_CAPABILITIES, ctx->kostool_capabilities, 0, NULL, 0);
