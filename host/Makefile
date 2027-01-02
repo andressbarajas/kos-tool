@@ -203,6 +203,7 @@ CORE_SRCS := \
     src/gdb.c \
     src/cdfs.c \
     src/cdi.c \
+    src/vmu.c \
     src/syscalls.c \
     src/dedup.c \
     src/firmware_update.c \

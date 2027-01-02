@@ -130,6 +130,7 @@ firmware, and it is what the port is developed and tested against.
 * **Automatic addr2line integration** — when an uploaded ELF emits a supported console trace, stack addresses are annotated automatically for SH4 (DC), PPC (GC/Wii), MIPS (PS2), i386 (Xbox), or Allegrex (PSP). The `addr2line` path is derived from the toolchain location (`$DC_TOOLCHAIN`/`$GC_TOOLCHAIN`/`$PS2_EE_TOOLCHAIN`/`$XBOX_TOOLCHAIN`/`$PSP_TOOLCHAIN`, else the build-time default)
 * **RTC sync** — `-w` flag sets the console's real-time clock to the host's local time
 * **Program arguments** — `-- arg1 arg2` passes arguments to the loaded program
+* **VMU games** — `--vmu-install` puts a game on a VMU in a Dreamcast controller; the whole VMU can be backed up and restored
 * **Performance diagnostics** — `-P` / `--diag` prints transfer timing and recovery statistics
 * **Larger network payloads** — 1440-byte payloads (up from 1024 in legacy dcload-ip), with automatic fallback to 1024-byte legacy mode for older firmware
 
@@ -322,6 +323,10 @@ Commands:
   -u <file>    Upload <file>
   -d <file>    Download to <file>
   -r           Reset console
+  --vmu-list            List the files on a VMU in a Dreamcast controller
+  --vmu-install <game>  Install a VMU game (.vms) in place of the one on the VMU
+  --vmu-backup <file>   Save the whole VMU to <file>
+  --vmu-restore <file>  Write a backup to the VMU, over everything on it
 
 Options:
   -a <addr>    Set address (target default if omitted)
@@ -344,6 +349,7 @@ Options:
   -w           Sync console RTC to host time
   -U <file>    Update firmware from external file
   -F           Enable automatic firmware update
+  --vmu-slot <slot>     Controller port and slot of the VMU, A1 to D2 (default: A1)
   -h           Show this help
 ```
 
@@ -422,7 +428,16 @@ kos-tool -t dhcp --diag -x program.elf
 # GDB debugging session
 kos-tool -t /dev/ttyUSB0 -g -x program.elf
 # Then in another terminal: sh-elf-gdb -ex "target remote :2159" program.elf
+
+# Put a game on the VMU in the first slot of the controller in port A
+kos-tool -t dhcp --vmu-install game.vms
 ```
+
+The `--vmu-*` commands work over the network and over a serial cable, and need the
+loader of this version or a newer one. A VMU holds one game, so installing
+replaces the game that is on it. The saves are never touched. Before anything is
+written, the old content is saved to `vmu-backup-<date>-<time>.bin` in the current
+folder.
 
 ## On-Screen Display
 

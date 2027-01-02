@@ -17,6 +17,7 @@
 #include <kostool/gdb.h>
 #include <kostool/cdfs.h>
 #include <kostool/cdi.h>
+#include <kostool/vmu.h>
 
 /* Forward declarations */
 uint32_t upload(kostool_context_t *ctx, const char *filename, uint32_t address);
@@ -227,7 +228,11 @@ static void usage(void) {
     printf("     [-- args] Pass arguments to loaded program (must be last)\n");
     printf("  -u <file>    Upload <file>\n");
     printf("  -d <file>    Download to <file>\n");
-    printf("  -r           Reset console\n\n");
+    printf("  -r           Reset console\n");
+    printf("  --vmu-list            List the files on a VMU in a Dreamcast controller\n");
+    printf("  --vmu-install <game>  Install a VMU game (.vms) in place of the one on the VMU\n");
+    printf("  --vmu-backup <file>   Save the whole VMU to <file>\n");
+    printf("  --vmu-restore <file>  Write a backup to the VMU, over everything on it\n\n");
     printf("Options:\n");
     printf("  -a <addr>    Set address (target default if omitted)\n");
     printf("  -s <size>    Set size for download\n");
@@ -250,6 +255,7 @@ static void usage(void) {
     printf("  -w           Sync console RTC to host time\n");
     printf("  --scrambled  Descramble a raw Dreamcast binary (automatic for 1st_read.bin, case-insensitive)\n");
     printf("  -U <file>    Update firmware from external file\n");
+    printf("  --vmu-slot <slot>     Controller port and slot of the VMU, A1 to D2 (default: A1)\n");
     printf("  -h           Show this help\n\n");
 }
 
@@ -285,6 +291,8 @@ int main(int argc, char *argv[]) {
     int explicit_target = 0;
     int explicit_baud = 0;
     int explicit_address = 0;
+    const char *vmu_action = NULL;
+    const char *vmu_slot = "A1";
 
     if(argc < 2) {
         usage();
@@ -308,6 +316,23 @@ int main(int argc, char *argv[]) {
         }
         if(strcmp(argv[i], "--scrambled") == 0) {
             ctx.force_descramble = 1;
+            continue;
+        }
+        if(strcmp(argv[i], "--vmu-slot") == 0) {
+            if(++i < argc)
+                vmu_slot = argv[i];
+            continue;
+        }
+        if(strcmp(argv[i], "--vmu-list") == 0) {
+            command = 'v';
+            vmu_action = "list";
+            continue;
+        }
+        if(strcmp(argv[i], "--vmu-backup") == 0 || strcmp(argv[i], "--vmu-install") == 0 ||
+           strcmp(argv[i], "--vmu-restore") == 0) {
+            command = 'v';
+            vmu_action = argv[i] + strlen("--vmu-");
+            filename = ++i < argc ? argv[i] : NULL;
             continue;
         }
         switch(argv[i][1]) {
@@ -682,6 +707,14 @@ int main(int argc, char *argv[]) {
     case 'r':
         if(transport_can_reset(ctx.transport))
             ret = ctx.transport->reset(&ctx);
+        break;
+    case 'v':
+        if(!filename && strcmp(vmu_action, "list") != 0) {
+            fprintf(stderr, "No filename specified\n");
+            ret = 1;
+            break;
+        }
+        ret = vmu_command(&ctx, vmu_action, filename, vmu_slot) != 0;
         break;
     default:
         /* -w and -F/-U work standalone: the sync/update already ran above,
