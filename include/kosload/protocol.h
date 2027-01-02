@@ -26,6 +26,7 @@
 #define SERIAL_CMD_DOWNLOAD_Q   'G'     /* Download from DC (quiet) */
 #define SERIAL_CMD_CDFS_REDIR   'H'     /* Enable CDFS redirection */
 #define SERIAL_CMD_CAPABILITIES 'I'     /* Query capability bitmask */
+#define SERIAL_CMD_MAPLE        'M'     /* Maple packet for a controller or VMU */
 #define SERIAL_CMD_SPEED        'S'     /* Change serial speed */
 #define SERIAL_CMD_SETRTC       'W'     /* Set RTC to host time */
 #define SERIAL_CMD_REBOOT       'R'     /* Reboot the loader (idle only) */
@@ -131,6 +132,7 @@
 #define KOSLOAD_CAP_CDFS_REDIR (1 << 4)
 #define KOSLOAD_CAP_ARGV       (1 << 5)
 #define KOSLOAD_CAP_FW_PREPARE (1 << 6) /* honours KOSLOAD_SERIAL_EXEC_FW_UPDATE */
+#define KOSLOAD_CAP_MAPLE      (1 << 7) /* passes Maple packets on */
 
 /* ===== Host-side capabilities (kos-tool -> kosload) */
 #define KOSTOOL_CAP_GDB_ACTIVE (1 << 0) /* kos-tool started with -g */

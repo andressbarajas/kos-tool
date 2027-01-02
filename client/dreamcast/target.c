@@ -36,6 +36,7 @@ extern void scif_init(int bps);
 
 /* From maple.c */
 extern void maple_init(void);
+extern void *maple_docmd(int port, int unit, int cmd, int datalen, void *data);
 
 /* From cdfs.c */
 extern void cdfs_init(void);
@@ -469,6 +470,7 @@ const target_ops_t dreamcast_target_ops = {
     .draw_bitmap = dc_draw_bitmap,
     .restart_timer = dc_restart_timer,
     .detect_ram_size = dc_detect_ram_size,
+    .maple_docmd = maple_docmd,
 };
 
 const target_ops_t *target_get_ops(void) {

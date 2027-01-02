@@ -137,6 +137,8 @@ static int network_transport_init(void) {
     kosload_info.capabilities = KOSLOAD_CAP_NETWORK | KOSLOAD_CAP_GDB | KOSLOAD_CAP_ARGV;
     if(target_get_ops()->cdfs_redir_enable)
         kosload_info.capabilities |= KOSLOAD_CAP_CDFS_REDIR;
+    if(target_get_ops()->maple_docmd)
+        kosload_info.capabilities |= KOSLOAD_CAP_MAPLE;
     set_network_init_error("NO ETHERNET ADAPTER DETECTED!");
 
     if(adapter_detect() < 0) {
